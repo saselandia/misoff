@@ -133,6 +133,8 @@ impl TriggerEstimator for PsychoacousticEstimator {
 pub const SILENCE_RMS: f32 = 1e-4;
 /// Silent hops after which the neural context restarts (~0.5 s at 48 kHz).
 pub const SILENCE_RESET_HOPS: u32 = 188;
+/// Signal hops over which the neural share fades in after a (re)start (~1 s at 48 kHz).
+pub const NEURAL_RAMP_HOPS: f32 = 375.0;
 
 /// Compact fixed-topology causal neural model (`MisoffNetV2`):
 /// `44` causal features -> `Linear(44 -> 64) + LayerNorm + SiLU`
@@ -585,7 +587,11 @@ impl TriggerEstimator for HybridNeuralEstimator {
         );
 
         // 5. Output heads blended cleanly with psychoacoustic estimator
-        let alpha = self.blend_alpha;
+        // The network starts cold (no level statistics, empty recurrent state) and over-attenuates
+        // its first second of audio. Its share fades in over NEURAL_RAMP_HOPS of signal, with the
+        // DSP estimator carrying the relief meanwhile.
+        let ramp = (self.normalizer.frames() as f32 / NEURAL_RAMP_HOPS).min(1.0);
+        let alpha = self.blend_alpha * ramp;
         for b in 0..NUM_ERB_BANDS {
             let mut logit = net.b_out[b];
             for h in 0..NEURAL_HIDDEN_DIM {

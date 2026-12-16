@@ -2,7 +2,7 @@ use rustfft::num_complex::Complex;
 use rustfft::FftPlanner;
 
 use crate::erb::{ErbFilterbank, FFT_SIZE, HOP_SIZE, NUM_BINS, NUM_ERB_BANDS};
-use crate::estimator::{NEURAL_INPUT_DIM, NEURAL_OUTPUT_DIM};
+use crate::estimator::{NEURAL_INPUT_DIM, NEURAL_OUTPUT_DIM, SILENCE_RMS};
 use crate::features::{FeatureExtractor, FrameFeatures};
 
 /// Causal running log-ERB normalizer shared identically between training extraction
@@ -11,6 +11,8 @@ use crate::features::{FeatureExtractor, FrameFeatures};
 pub struct NeuralFeatureNormalizer {
     erb_mean: [f32; NUM_ERB_BANDS],
     erb_var: [f32; NUM_ERB_BANDS],
+    /// Non-silent frames since the last reset (drives the cold-start running mean).
+    frames: u32,
 }
 
 impl Default for NeuralFeatureNormalizer {
@@ -18,29 +20,55 @@ impl Default for NeuralFeatureNormalizer {
         Self {
             erb_mean: [-10.0; NUM_ERB_BANDS],
             erb_var: [4.0; NUM_ERB_BANDS],
+            frames: 0,
         }
     }
 }
 
 impl NeuralFeatureNormalizer {
+    /// Non-silent frames heard since the last reset.
+    pub fn frames(&self) -> u32 {
+        self.frames
+    }
+
     pub fn reset(&mut self) {
         self.erb_mean.fill(-10.0);
         self.erb_var.fill(4.0);
+        self.frames = 0;
     }
 
     #[inline]
     pub fn build_input_vec(&mut self, features: &FrameFeatures, out: &mut [f32; NEURAL_INPUT_DIM]) {
         const NORM_ALPHA: f32 = 0.0018;
+        // Cold start: a plain running mean over the frames heard so far, which hands over to
+        // the slow EMA after ~1.5 s. With the slow EMA alone, the first second of audio was
+        // judged against the -10 prior and the network attenuated it like a broadband onset
+        // (11-19 dB of highs on speech over music). Silent frames keep the slow rate, so a
+        // stream that opens on silence does not lock the statistics onto it.
+        let alpha = if features.frame_rms >= SILENCE_RMS {
+            self.frames = self.frames.saturating_add(1);
+            NORM_ALPHA.max(1.0 / (self.frames as f32 + 1.0))
+        } else {
+            NORM_ALPHA
+        };
         for b in 0..NUM_ERB_BANDS {
             let log_e = (features.band_energy[b] + 1e-9).ln();
             let diff = log_e - self.erb_mean[b];
-            self.erb_mean[b] += NORM_ALPHA * diff;
-            self.erb_var[b] += NORM_ALPHA * (diff * diff - self.erb_var[b]);
+            self.erb_mean[b] += alpha * diff;
+            self.erb_var[b] += alpha * (diff * diff - self.erb_var[b]);
             let std = self.erb_var[b].max(0.25).sqrt();
             out[b] = ((log_e - self.erb_mean[b]) / std).clamp(-4.0, 4.0);
         }
+        // The first frame of a context has no previous frame to differ from: right after a
+        // pause its macro deltas measure the jump out of silence (clamped at +2), which the
+        // network takes for a violent onset.
+        let first = self.frames <= 1 && features.frame_rms >= SILENCE_RMS;
         for g in 0..6 {
-            out[32 + g] = features.macro_band_delta[g];
+            out[32 + g] = if first {
+                0.0
+            } else {
+                features.macro_band_delta[g]
+            };
         }
         out[38] = features.voicing;
         out[39] = features.pitch_norm;
