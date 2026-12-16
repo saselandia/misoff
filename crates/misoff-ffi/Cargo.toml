@@ -1,0 +1,12 @@
+[package]
+name = "misoff-ffi"
+version = "0.1.0"
+edition = "2021"
+description = "C-ABI bindings for misoff-core (Android, iOS, Windows, Linux)"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+misoff-core = { path = "../misoff-core" }

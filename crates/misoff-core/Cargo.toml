@@ -1,0 +1,10 @@
+[package]
+name = "misoff-core"
+version = "0.1.0"
+edition = "2021"
+description = "Ultra-low-latency causal DSP and hearing-safety engine for selective misophonia relief"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+rustfft = "6"
+serde = { version = "1", features = ["derive"] }

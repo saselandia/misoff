@@ -3,9 +3,6 @@ resolver = "2"
 members = [
     "crates/misoff-core",
     "crates/misoff-ffi",
-    "crates/misoff-audio",
-    "crates/misoff-cli",
-    "crates/misoff-gui",
 ]
 
 [profile.release]
