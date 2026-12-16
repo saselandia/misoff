@@ -10,9 +10,9 @@ Aplicación multiplataforma ultra-ligera y de latencia mínima para aliviar sele
 - **Alivio selectivo sin mutear**: 32 bandas ERB con suavizado de micro-transitorios de alta frecuencia y piso de naturalidad configurable (`naturalness_floor`).
 - **Protección vocal ampliada (`70–800 Hz`)**: voicing por autocorrelación + peine armónico que protege voces graves, voces femeninas agudas, canto y risas.
 - **Seguridad auditiva integrada**: sin ganancia positiva en la ruta de alivio (`<= 0 dB`), filtro DC (`20 Hz`), sanitizador `NaN/Inf`, limitador **True-Peak 4×** (ITU-R BS.1770-4, `-1.0 dBFS` por defecto), guardia anti-shock (TTTS), estimación de dosis semanal WHO-ITU H.870 y guardia anti-acople para modo micrófono.
-- **Siete perfiles por tipo de detonante** (valor de `--profile` entre paréntesis):
-  - `EatingMouth` (`eating`): boca húmeda, masticación, cubiertos y crujidos.
-  - `EatingAsmr` (`asmr`): masticación intensiva en primer plano (ASMR, mukbang). Atenúa también el cuerpo de medios y los ataques de cada bocado, y se retira sola ante voz o música para no tener que cambiar de modo.
+- **Perfiles por tipo de detonante** (valor de `--profile` entre paréntesis):
+  - `EatingAsmr` (`asmr`), «Masticación, saliva y respiración», perfil por defecto de la GUI: masticación, chasquidos de saliva, sorbos y respiración, también en ASMR o mukbang. Atenúa el cuerpo de medios y los ataques de cada bocado, y se retira sola ante voz o música para no tener que cambiar de modo. Al elegirlo, la GUI aplica su ajuste recomendado (intensidad 100 %, naturalidad −22 dB, microvelo apagado) sin tocar el techo de seguridad.
+  - `EatingMouth` (`eating`): perfil anterior de boca y masticación. Ya no aparece en la GUI, pero se conserva para la CLI, los presets guardados y el ID 0 de la ABI de C; los presets que lo usan se abren con `EatingAsmr`.
   - `VoiceCloseMic` (`voice-close-mic`): medios *close-mic* (YouTube, podcasts, streams, mukbangs): chasquidos de saliva previos al habla, tragos y sibilancia áspera.
   - `BreathingSniff` (`breathing`): respiración audible, sorbos, carraspeos.
   - `ClicksTapping` (`clicks`): ratón, teclado mecánico, bolígrafos, golpecitos.

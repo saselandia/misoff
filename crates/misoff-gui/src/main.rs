@@ -99,9 +99,9 @@ impl MisoffGuiApp {
         Self {
             tab: Tab::Live,
             mode: LiveMode::SystemAudio,
-            profile: TriggerProfileId::EatingMouth,
-            intensity: 0.78,
-            floor_db: -17.0,
+            profile: TriggerProfileId::EatingAsmr,
+            intensity: 1.0,
+            floor_db: -22.0,
             ceiling_db: -1.0,
             comfort_velvet: 0.0,
             anti_feedback: false,
@@ -232,7 +232,7 @@ impl MisoffGuiApp {
 
     fn apply_config(&mut self, cfg: MisoffConfig) {
         let c = cfg.sanitized();
-        self.profile = c.profile;
+        self.profile = c.profile.current();
         self.intensity = c.intensity;
         self.floor_db = (20.0 * c.naturalness_floor.log10()).clamp(-24.0, -8.0);
         self.ceiling_db = c.safety_ceiling_db;
@@ -491,6 +491,11 @@ impl MisoffGuiApp {
                         .clicked()
                     {
                         self.profile = p;
+                        if let Some((intensity, floor_db, velvet)) = p.recommended_settings() {
+                            self.intensity = intensity;
+                            self.floor_db = floor_db;
+                            self.comfort_velvet = velvet;
+                        }
                         self.push_live_controls();
                     }
                 }
