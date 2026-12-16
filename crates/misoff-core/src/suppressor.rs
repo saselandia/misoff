@@ -8,6 +8,13 @@ use crate::profile::{MisoffConfig, TriggerProfile, TriggerProfileId};
 const CLICK_MAX_RISE: f32 = 4.0;
 const CLICK_BED_TAU_S: f32 = 0.015;
 const CLICK_FAST_RELEASE_S: f32 = 0.003;
+/// Crossover of the click limiter: saliva clicks carry much of their energy at 1 - 4 kHz.
+const CLICK_SPLIT_HZ: f32 = 1000.0;
+/// De-crackler for a confirmed chewing scene: the wet, crackly texture of chewing is a dense
+/// train of micro-impulses. Limiting each one to a small rise over a very short bed keeps the
+/// sound's level and body but smooths its grain, turning the crackle into a softer rustle.
+const CRACKLE_MAX_RISE: f32 = 1.6;
+const CRACKLE_BED_TAU_S: f32 = 0.004;
 
 /// Fraction of the base relief withdrawn in the ASMR profile while someone is talking.
 const TALK_RELIEF_CUT: f32 = 0.7;
@@ -115,6 +122,8 @@ pub struct SelectiveSuppressor {
     /// Slow (~0.8 s) evidence of ongoing talk from voicing and syllabic context. The neural
     /// speech shield alone stays low for real speech over music, so ASMR relief also needs this.
     speech_presence: f32,
+    /// Evidence that the current sound is a mouth click with no voice under it.
+    dry_click: f32,
     /// Pitch-track continuity: last voiced pitch and slow averages of steady and voiced hops.
     prev_pitch: f32,
     steady_pitch: f32,
@@ -142,6 +151,9 @@ pub struct SelectiveSuppressor {
     click_slow_env: f32,
     click_fast_release: f32,
     click_slow_alpha: f32,
+    click_lp_alpha: f32,
+    crackle_bed_env: f32,
+    crackle_bed_alpha: f32,
     // Chewing-scene midrange transient shaper (450 Hz - 2 kHz crunch body)
     mid_lp_alpha: f32,
     mid_lp_state: [f32; 2],
@@ -172,6 +184,7 @@ impl SelectiveSuppressor {
             chewing_envelope: 0.0,
             chewing_scene: 0.0,
             speech_presence: 0.0,
+            dry_click: 0.0,
             prev_pitch: 0.0,
             steady_pitch: 0.0,
             voiced_avg: 0.0,
@@ -191,6 +204,9 @@ impl SelectiveSuppressor {
             click_slow_env: 0.0,
             click_fast_release: 1.0 - (-dt / CLICK_FAST_RELEASE_S).exp(),
             click_slow_alpha: 1.0 - (-dt / CLICK_BED_TAU_S).exp(),
+            click_lp_alpha: 1.0 - (-2.0 * PI * CLICK_SPLIT_HZ / sr).exp(),
+            crackle_bed_env: 0.0,
+            crackle_bed_alpha: 1.0 - (-dt / CRACKLE_BED_TAU_S).exp(),
             mid_lp_alpha: 1.0 - (-2.0 * PI * 450.0 / sr).exp(),
             mid_lp_state: [0.0; 2],
             mid_fast_env: 0.0,
@@ -210,6 +226,7 @@ impl SelectiveSuppressor {
         self.chewing_envelope = 0.0;
         self.chewing_scene = 0.0;
         self.speech_presence = 0.0;
+        self.dry_click = 0.0;
         self.prev_pitch = 0.0;
         self.steady_pitch = 0.0;
         self.voiced_avg = 0.0;
@@ -231,6 +248,7 @@ impl SelectiveSuppressor {
         self.click_lp_state = [0.0; 2];
         self.click_fast_env = 0.0;
         self.click_slow_env = 0.0;
+        self.crackle_bed_env = 0.0;
         self.mid_lp_state = [0.0; 2];
         self.mid_fast_env = 0.0;
         self.mid_slow_env = 0.0;
@@ -264,8 +282,17 @@ impl SelectiveSuppressor {
         pitch_norm: f32,
         neural_voice: Option<f32>,
         music_protection: f32,
+        dry_click: f32,
     ) {
         let hop_s = HOP_SIZE as f32 / self.sample_rate.max(16_000) as f32;
+        // Mouth clicks in a pause: fast attack, ~40 ms release.
+        let dry = if dry_click.is_finite() {
+            dry_click.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let dry_tau = if dry > self.dry_click { 0.002 } else { 0.040 };
+        self.dry_click += (1.0 - (-hop_s / dry_tau).exp()) * (dry - self.dry_click);
         let smooth = 1.0 - (-hop_s / 0.3).exp();
         let voiced = voicing > 0.5 && pitch_norm.is_finite();
         let steady = voiced
@@ -304,8 +331,11 @@ impl SelectiveSuppressor {
         };
         let evidence = voicing.max(speech_context) * weight;
         if evidence.is_finite() {
+            // A click with no voice under it ends the talk memory quickly.
+            let tau = if self.dry_click > 0.5 { 0.06 } else { 0.8 };
+            let evidence = evidence.clamp(0.0, 1.0) * (1.0 - self.dry_click);
             self.speech_presence +=
-                (1.0 - (-hop_s / 0.8).exp()) * (evidence.clamp(0.0, 1.0) - self.speech_presence);
+                (1.0 - (-hop_s / tau).exp()) * (evidence - self.speech_presence);
         }
     }
 
@@ -329,12 +359,16 @@ impl SelectiveSuppressor {
             }
         }
         let broadband = ((activity / count.max(1) as f32 - 0.10) / 0.22).clamp(0.0, 1.0);
-        let unvoiced = ((0.55 - speech_protect) / 0.28).clamp(0.0, 1.0);
+        let unvoiced = ((0.55 - speech_protect) / 0.28)
+            .clamp(0.0, 1.0)
+            .max(self.dry_click);
         // Sustained talk (measured: speech >= 0.47 at p5, chewing <= 0.45 at p90) withdraws
         // the extra relief; the regular per-band suppression still handles wet clicks in speech.
-        let talk_gate = ((0.55 - self.talk_offset - self.speech_presence) / 0.09).clamp(0.0, 1.0);
+        let talk_gate = ((0.55 - self.talk_offset - self.speech_presence) / 0.09)
+            .clamp(0.0, 1.0)
+            .max(self.dry_click);
         // Carry the voice shield through unvoiced consonants between syllables.
-        self.speech_hold_ms = if speech_protect > 0.68 {
+        self.speech_hold_ms = if speech_protect > 0.68 && self.dry_click < 0.5 {
             100.0
         } else {
             (self.speech_hold_ms - hop_ms).max(0.0)
@@ -407,7 +441,8 @@ impl SelectiveSuppressor {
         let mut effective_intensity = config.intensity * self.bypass_blend;
         if profile.id == TriggerProfileId::EatingAsmr {
             // During sustained talk, keep only part of the base relief so voices stay natural.
-            let talk = ((self.speech_presence - 0.50 + self.talk_offset) / 0.08).clamp(0.0, 1.0);
+            let talk = ((self.speech_presence - 0.50 + self.talk_offset) / 0.08).clamp(0.0, 1.0)
+                * (1.0 - self.dry_click);
             effective_intensity *= 1.0 - TALK_RELIEF_CUT * talk;
         }
 
@@ -531,17 +566,19 @@ impl SelectiveSuppressor {
         hop_l: &mut [f32; HOP_SIZE],
         hop_r: &mut [f32; HOP_SIZE],
         depth: f32,
+        crackle_depth: f32,
         config: &MisoffConfig,
     ) {
         let depth = depth.clamp(0.0, 1.0);
+        let crackle_depth = crackle_depth.clamp(0.0, 1.0);
         let floor = config.naturalness_floor.max(0.10);
         for i in 0..HOP_SIZE {
             let xl = hop_l[i];
-            self.click_lp_state[0] += self.hf_lp_alpha * (xl - self.click_lp_state[0]);
+            self.click_lp_state[0] += self.click_lp_alpha * (xl - self.click_lp_state[0]);
             let hpl = xl - self.click_lp_state[0];
             let (peak, hpr) = if channels == 2 {
                 let xr = hop_r[i];
-                self.click_lp_state[1] += self.hf_lp_alpha * (xr - self.click_lp_state[1]);
+                self.click_lp_state[1] += self.click_lp_alpha * (xr - self.click_lp_state[1]);
                 let h = xr - self.click_lp_state[1];
                 (hpl.abs().max(h.abs()), h)
             } else {
@@ -554,13 +591,19 @@ impl SelectiveSuppressor {
             };
             self.click_fast_env += alpha * (peak - self.click_fast_env);
             self.click_slow_env += self.click_slow_alpha * (peak - self.click_slow_env);
+            self.crackle_bed_env += self.crackle_bed_alpha * (peak - self.crackle_bed_env);
             // Ignore near-silent detail (below about -66 dBFS).
             if depth < 0.02 || self.click_fast_env < 5e-4 {
                 continue;
             }
             let limit = (CLICK_MAX_RISE * (self.click_slow_env + 2.5e-4) / self.click_fast_env)
                 .clamp(floor, 1.0);
-            let g = 1.0 - depth * (1.0 - limit);
+            let mut g = 1.0 - depth * (1.0 - limit);
+            if crackle_depth > 0.02 {
+                let grain = (CRACKLE_MAX_RISE * self.crackle_bed_env / self.click_fast_env)
+                    .clamp(floor, 1.0);
+                g = g.min(1.0 - crackle_depth * (1.0 - grain));
+            }
             hop_l[i] = self.click_lp_state[0] + hpl * g;
             if channels == 2 {
                 hop_r[i] = self.click_lp_state[1] + hpr * g;
@@ -694,7 +737,8 @@ impl SelectiveSuppressor {
 
         if config.profile == TriggerProfileId::EatingAsmr {
             let depth = self.click_intensity * self.bypass_blend;
-            self.limit_clicks(channels, hop_l, hop_r, depth, config);
+            let crackle = (scene * (1.0 - speech_protect)).clamp(0.0, 1.0);
+            self.limit_clicks(channels, hop_l, hop_r, depth, crackle, config);
         }
         self.shape_mid_transients(channels, hop_l, hop_r, scene, speech_protect, config);
 
@@ -727,7 +771,7 @@ mod tests {
         let mut s = SelectiveSuppressor::new(48_000);
         // Three seconds of strongly voiced hops.
         for i in 0..1125 {
-            s.update_speech_presence(0.8, 0.6, pitch(i), neural_voice, 0.0);
+            s.update_speech_presence(0.8, 0.6, pitch(i), neural_voice, 0.0, 0.0);
         }
         s.speech_presence
     }

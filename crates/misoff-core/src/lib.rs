@@ -36,6 +36,8 @@ pub const EMBEDDED_MODEL_V2: &[u8] = include_bytes!("../models/misoff_default_v2
 /// Distilled V3 weights for the same causal MISOFFN2 architecture.
 pub const EMBEDDED_MODEL_V3: &[u8] = include_bytes!("../models/misoff_default_v3.misoffnet");
 pub const DEFAULT_NEURAL_BLEND: f32 = 0.50;
+/// High-over-low band tilt (dB) above which an impulse is treated as a voiceless mouth click.
+const DRY_CLICK_TILT_DB: f32 = 12.0;
 
 /// Which trigger estimator backs a `MisoffEngine`.
 ///
@@ -401,12 +403,36 @@ impl MisoffEngine {
         }
 
         // 4. Selective stereo-linked ERB + tonal/transient bin gains + howling safety guard
+        // Mouth clicks in a pause: impulsive energy above 1.5 kHz with almost nothing below
+        // 900 Hz. Speech keeps its voiced band; sustained /s/ is not impulsive.
+        let (mut low, mut high) = (0.0f32, 0.0f32);
+        for (&e, &hz) in self
+            .features
+            .band_energy
+            .iter()
+            .zip(&self.erb.band_centers_hz)
+        {
+            if hz < 900.0 {
+                low += e;
+            } else if (1500.0..12_000.0).contains(&hz) {
+                high += e;
+            }
+        }
+        let tilt_db = 10.0 * ((high + 1e-12) / (low + 1e-12)).log10();
+        let voiceless = ((tilt_db - DRY_CLICK_TILT_DB) / 10.0).clamp(0.0, 1.0);
+        let impulsive = (self
+            .features
+            .impulse_score
+            .max(self.features.pre_impulse_score)
+            / 0.4)
+            .clamp(0.0, 1.0);
         self.suppressor.update_speech_presence(
             self.features.voicing,
             self.features.speech_context,
             self.features.pitch_norm,
             self.estimator.neural_voice(),
             music_protection,
+            voiceless * impulsive,
         );
         let gains_ref = self.suppressor.compute_bin_gains(
             &self.band_triggers,
