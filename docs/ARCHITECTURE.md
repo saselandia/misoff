@@ -65,7 +65,7 @@ Restricciones de diseño:
    - Filtro DC `20 Hz` por canal.
    - **Guardia anti-shock / TTTS** (ETSI EG 202 518): amortigua saltos `> +18 dB` en `< 5 ms` por encima de `-18 dBFS` en la región `> 1 kHz`.
    - Guardia anti-acople (picos de banda estrecha sostenidos `~32 ms`, `~15.5 dB` de prominencia, cuando `anti_feedback = true`).
-   - **Limitador True-Peak 4×** (ITU-R BS.1770-4, FIR polifásico de `48` taps) con techo configurable (`-1.0 dBFS` por defecto).
+   - **Limitador True-Peak 8×** (estilo ITU-R BS.1770-4, FIR polifásico de `16` taps por fase, plano hasta `20 kHz`) con techo configurable (`-1.0 dBFS` por defecto). Es un limitador de *ganancia* enlazado en estéreo: el codo suave actúa sobre la ganancia (no deforma la onda), mira por adelantado dentro del hop y en el inicio del siguiente (la cola WOLA ya lo contiene, sin latencia extra) y corrige con un pequeño valle de ganancia cualquier pico entre muestras que aún supere el techo. La telemetría `true_peak_out_dbfs` se mide sobre la salida real, sin recortar.
    - **Dosis sonora semanal WHO-ITU-T H.870** estimada con ponderación A (IEC 61672-1) sobre las energías ERB post-ganancia, expuesta en la telemetría.
 
 ## Verificación continua (CI)

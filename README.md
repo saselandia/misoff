@@ -9,7 +9,7 @@ Aplicación multiplataforma ultra-ligera y de latencia mínima para aliviar sele
 - **Motor híbrido `DSP + MisoffNetV2`**: estimador psicoacústico combinado con una red neuronal causal (`42 914` parámetros, `~168 KB`) embebida por defecto (`DEFAULT_NEURAL_BLEND = 0.50`), en Rust puro sin `unsafe`, `0 MB` de VRAM y `0 ms` de latencia extra. `MisoffEngine::new_dsp_only` desactiva la red.
 - **Alivio selectivo sin mutear**: 32 bandas ERB con suavizado de micro-transitorios de alta frecuencia y piso de naturalidad configurable (`naturalness_floor`).
 - **Protección vocal ampliada (`70–800 Hz`)**: voicing por autocorrelación + peine armónico que protege voces graves, voces femeninas agudas, canto y risas.
-- **Seguridad auditiva integrada**: sin ganancia positiva en la ruta de alivio (`<= 0 dB`), filtro DC (`20 Hz`), sanitizador `NaN/Inf`, limitador **True-Peak 4×** (ITU-R BS.1770-4, `-1.0 dBFS` por defecto), guardia anti-shock (TTTS), estimación de dosis semanal WHO-ITU H.870 y guardia anti-acople para modo micrófono.
+- **Seguridad auditiva integrada**: sin ganancia positiva en la ruta de alivio (`<= 0 dB`), filtro DC (`20 Hz`), sanitizador `NaN/Inf`, limitador **True-Peak 8×** (estilo ITU-R BS.1770-4, sin latencia extra, `-1.0 dBFS` por defecto), guardia anti-shock (TTTS), estimación de dosis semanal WHO-ITU H.870 y guardia anti-acople para modo micrófono.
 - **Seis perfiles por tipo de detonante** (valor de `--profile` entre paréntesis):
   - `EatingMouth` (`eating`): boca húmeda, masticación, cubiertos y crujidos.
   - `VoiceCloseMic` (`voice-close-mic`): medios *close-mic* (YouTube, podcasts, streams, mukbangs): chasquidos de saliva previos al habla, tragos y sibilancia áspera.

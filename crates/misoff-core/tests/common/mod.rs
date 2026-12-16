@@ -99,10 +99,11 @@ pub fn db_to_lin(db: f64) -> f64 {
 
 /// Independent reference True-Peak meter, deliberately stronger than the engine's own
 /// 48-tap 4x estimator: 16x oversampling with a 129-tap-per-phase Kaiser-windowed sinc
-/// (computed in f64). Returns the maximum absolute interpolated value (linear).
+/// (computed in f64). Returns the maximum absolute sample or interpolated value (linear).
+/// Interpolated points are only taken where the whole kernel fits inside `x`.
 pub fn reference_true_peak(x: &[f32]) -> f64 {
     const OS: usize = 16;
-    const HALF: isize = 64; // taps on each side of the interpolation point
+    const HALF: isize = 48; // taps on each side of the interpolation point
     let beta = 9.0f64;
     let i0_beta = bessel_i0(beta);
 
@@ -131,13 +132,15 @@ pub fn reference_true_peak(x: &[f32]) -> f64 {
     let mut peak = 0.0f64;
     for i in 0..n {
         peak = peak.max((x[i as usize] as f64).abs());
+        // Only interpolate where the kernel has full support: treating samples outside the
+        // slice as zeros would add a fake edge discontinuity (Gibbs overshoot) to the reading.
+        if i < HALF || i + HALF >= n {
+            continue;
+        }
         for ker in kernels.iter().skip(1) {
             let mut acc = 0.0f64;
             for (j, &kv) in ker.iter().enumerate() {
-                let idx = i + j as isize - HALF;
-                if idx >= 0 && idx < n {
-                    acc += kv * x[idx as usize] as f64;
-                }
+                acc += kv * x[(i + j as isize - HALF) as usize] as f64;
             }
             peak = peak.max(acc.abs());
         }
@@ -157,4 +160,34 @@ fn bessel_i0(x: f64) -> f64 {
         }
     }
     sum
+}
+
+/// Low-passes `x` at 20 kHz (linear-phase 255-tap Kaiser-windowed sinc, ~-80 dB stopband from
+/// ~21.5 kHz), mimicking the anti-alias filtering every real 48 kHz recording has been through.
+pub fn band_limit_20k(x: &[f32]) -> Vec<f32> {
+    const HALF: isize = 127;
+    let fc = 20_000.0 / SR as f64; // cycles per sample
+    let beta = 8.0;
+    let i0_beta = bessel_i0(beta);
+    let h: Vec<f64> = (-HALF..=HALF)
+        .map(|k| {
+            let t = k as f64;
+            let sinc = if k == 0 { 2.0 * fc } else { (2.0 * PI * fc * t).sin() / (PI * t) };
+            let r = t / (HALF as f64 + 1.0);
+            sinc * bessel_i0(beta * (1.0 - r * r).sqrt()) / i0_beta
+        })
+        .collect();
+    let n = x.len() as isize;
+    (0..n)
+        .map(|i| {
+            let mut acc = 0.0f64;
+            for (j, &hv) in h.iter().enumerate() {
+                let idx = i + j as isize - HALF;
+                if idx >= 0 && idx < n {
+                    acc += hv * x[idx as usize] as f64;
+                }
+            }
+            acc as f32
+        })
+        .collect()
 }
