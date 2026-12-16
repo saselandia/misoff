@@ -11,7 +11,10 @@
    - **PROHIBIDO** añadir tráilers `Co-Authored-By:` de ninguna IA o proveedor (Claude, Anthropic, Gemini, Google, ChatGPT, OpenAI, Antigravity, Codex, Copilot o bots).
    - **PROHIBIDO** añadir firmas, badges o textos del estilo `"Generated with..."`, `"Written by..."` o menciones a herramientas de IA en mensajes de commit, descripciones de PR, comentarios públicos o documentación del repositorio.
    - **PROHIBIDO** sobrescribir `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL` o usar `--author` con nombres o correos de IA.
-2. **No ejecutar `git push` sin confirmación explícita del usuario**, y antes de cualquier commit comprobar `git config user.name` y `git config user.email`.
+2. **Flujo de commit, push y fusión (decidido por el usuario, 2026-12-16)**:
+   - **Commit**: hazlo siempre tú, sin preguntar. Antes de cada commit comprueba `git config user.name` y `git config user.email` (deben ser los del usuario).
+   - **Push**: solo cuando el usuario lo diga (p. ej. «haz push»). No hagas `git push` por iniciativa propia.
+   - **Fusión**: una vez subido, abre el Pull Request y fusiónalo en `main` automáticamente, sin preguntar, cuando el CI esté en verde y no haya conflictos. De momento se trabaja en una sola rama; si el usuario quiere varias, lo dirá.
 
 ---
 
