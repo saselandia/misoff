@@ -562,7 +562,7 @@ impl MisoffGuiApp {
             changed |= ui
                 .add(
                     egui::Slider::new(&mut self.ceiling_db, -12.0..=-0.5)
-                        .text("Techo seguro True-Peak 4x")
+                        .text("Techo seguro True-Peak 8x")
                         .custom_formatter(|v, _| format!("{v:.1} dBFS")),
                 )
                 .changed();
@@ -688,7 +688,7 @@ impl MisoffGuiApp {
                     );
                 });
                 ui.label(format!(
-                    "Latencia DSP / Sistema: {:.2} ms / {:.1} ms | Hop CPU: {:.0} µs | True-Peak 4x: {:.1} dBFS",
+                    "Latencia DSP / Sistema: {:.2} ms / {:.1} ms | Hop CPU: {:.0} µs | True-Peak 8x: {:.1} dBFS",
                     tel.algorithmic_latency_ms, sys_lat, tel.last_hop_us, tel.true_peak_out_dbfs
                 ));
                 ui.label(format!(
@@ -906,7 +906,7 @@ impl MisoffGuiApp {
                     rep.speech_frames_pct
                 ));
                 ui.label(format!(
-                    "Pico / True-Peak 4x: {:.2} / {:.2} dBFS (limitador {}, anti-shock {})",
+                    "Pico / True-Peak 8x: {:.2} / {:.2} dBFS (limitador {}, anti-shock {})",
                     rep.peak_output_dbfs,
                     rep.true_peak_output_dbfs,
                     rep.safety_limiter_activations,
@@ -931,7 +931,7 @@ impl MisoffGuiApp {
             ui.label("• WOLA asimétrica 512/128 (93.75 Hz/bin, 32 bandas ERB, 5.33 ms de latencia algorítmica).");
             ui.label("• Protección vocal ampliada 70–800 Hz + peine armónico (voces graves, femeninas, risas y canto).");
             ui.label("• Pre-detección gratuita intra-hop (2.67 ms) + separación causal Transitorio/Tonal.");
-            ui.label("• Limitador True-Peak 4x (ITU-R BS.1770-4) + Anti-Shock TTTS + Dosis WHO-ITU H.870.");
+            ui.label("• Limitador True-Peak 8x (ITU-R BS.1770-4) + Anti-Shock TTTS + Dosis WHO-ITU H.870.");
             ui.label("• Piso de naturalidad anti-muteo + Micro-velo cálido adaptativo opcional.");
             ui.label(format!("• Motor seleccionado: {} (se cambia en la pestaña En Vivo).", self.engine_label()));
         });

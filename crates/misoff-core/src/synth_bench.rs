@@ -562,7 +562,7 @@ pub fn run_benchmark_suite_with_mode(mode: &EngineMode) -> BenchmarkReport {
             feedback_guard_triggered: fb,
             shock_guard_triggered: shock,
             passed,
-            notes: "True-Peak 4x <= -1 dBFS, anti-shock TTTS y anti-acople activos".into(),
+            notes: "True-Peak 8x <= -1 dBFS, anti-shock TTTS y anti-acople activos".into(),
         });
     }
 

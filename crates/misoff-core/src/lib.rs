@@ -20,7 +20,7 @@ use erb::{ErbFilterbank, FFT_SIZE, HOP_SIZE, NUM_BINS, NUM_ERB_BANDS, SYNTH_LEN}
 use estimator::{PsychoacousticEstimator, TriggerEstimator};
 use features::{FeatureExtractor, FrameFeatures};
 use profile::{MisoffConfig, TriggerProfile};
-use safety::HearingSafetyChain;
+use safety::{HearingSafetyChain, TP_PREVIEW};
 use suppressor::{MusicContext, SelectiveSuppressor};
 
 pub use estimator::{HybridNeuralEstimator, MisoffNetV2};
@@ -95,7 +95,7 @@ pub struct TelemetrySnapshot {
     pub last_hop_us: f32,
     /// Sample peak output level of the latest hop in dBFS.
     pub peak_out_dbfs: f32,
-    /// 4x oversampled True-Peak output level (ITU-R BS.1770-4) in dBFS.
+    /// 8x oversampled True-Peak level of the actual output (ITU-R BS.1770-4 style) in dBFS.
     pub true_peak_out_dbfs: f32,
     /// Estimated A-weighted output level (nominal 94 dBA = 0 dBFS consumer headset reference).
     pub est_output_dba: f32,
@@ -489,9 +489,16 @@ impl MisoffEngine {
             &relief,
         );
 
-        // 7. Medical-grade Hearing Safety Chain (DC, Anti-Shock TTTS, 4x True-Peak ceiling)
-        self.safety
-            .process_hop(ch, &mut self.out_hop_l, &mut self.out_hop_r);
+        // 7. Medical-grade Hearing Safety Chain (DC, Anti-Shock TTTS, 8x True-Peak ceiling).
+        //    The shifted OLA tail already holds ~98% of the next hop's first samples: it is
+        //    passed as a look-only preview so the limiter sees peaks across the hop boundary.
+        self.safety.process_hop_with_preview(
+            ch,
+            &mut self.out_hop_l,
+            &mut self.out_hop_r,
+            &self.ola_l[..TP_PREVIEW],
+            &self.ola_r[..TP_PREVIEW],
+        );
 
         self.out_ring_l.copy_from_slice(&self.out_hop_l);
         if ch == 2 {

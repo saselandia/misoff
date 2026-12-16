@@ -235,7 +235,7 @@ fn cmd_bench(json: bool, model_path: Option<PathBuf>, model_blend: f32) -> ExitC
         println!(
             "\nResultado global: {}",
             if report.all_passed {
-                "APROBADO (voz, risas agudas 70-800 Hz, alivio sin muteo, True-Peak 4x y anti-shock cumplidos)"
+                "APROBADO (voz, risas agudas 70-800 Hz, alivio sin muteo, True-Peak 8x y anti-shock cumplidos)"
             } else {
                 "FALLO"
             }
@@ -522,7 +522,7 @@ fn cmd_process(
                 rep.speech_frames_pct
             );
             println!(
-                "Pico / True-Peak 4x:     {:.2} / {:.2} dBFS (limitador {}, anti-shock {})",
+                "Pico / True-Peak 8x:     {:.2} / {:.2} dBFS (limitador {}, anti-shock {})",
                 rep.peak_output_dbfs,
                 rep.true_peak_output_dbfs,
                 rep.safety_limiter_activations,
