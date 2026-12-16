@@ -24,6 +24,7 @@
 
 Consulta también los documentos base del proyecto:
 - [GOALS.md](GOALS.md) — Metas completas del proyecto.
+- [docs/ESTADO.md](docs/ESTADO.md) — Estado actual, valoraciones de escucha, MisoffNetV4 y relevo para otro asistente.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Arquitectura DSP, seguridad auditiva, FFI y capas de sistema.
 - [docs/MISOPHONIA_SCIENTIFIC_STUDY.md](docs/MISOPHONIA_SCIENTIFIC_STUDY.md) — Estudio científico, psicoacústico (Hz/ms/dB), clínico y hoja de ruta de ingeniería DSP/IA.
 - [docs/TESTING_PROTOCOL.md](docs/TESTING_PROTOCOL.md) — Protocolo ético de pruebas mínimas en humanos.
@@ -95,7 +96,14 @@ Invariantes técnicas que **no deben romperse**:
 
 ---
 
-## 5. Verificación estándar tras cualquier cambio
+## 5. Relevo entre asistentes
+
+- Cuando el usuario pregunte «¿por dónde íbamos?» (o algo parecido), lee [docs/ESTADO.md](docs/ESTADO.md) y responde con sus tres listas: **Terminado**, **En curso** y **Pendiente**.
+- Actualiza `docs/ESTADO.md` (resumen y apartados afectados) al terminar cada trabajo, y haz commit en ese momento, para que otro asistente pueda continuar si este se queda sin uso.
+
+---
+
+## 6. Verificación estándar tras cualquier cambio
 
 ```bash
 cargo test --workspace
