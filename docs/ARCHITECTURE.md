@@ -71,3 +71,7 @@ cargo build --release --workspace
 ```
 
 La validación de audio comienza con el benchmark y el análisis objetivo offline. El proyecto busca cubrir así más del 95 % de la validación antes de pedir escucha a voluntarios. Cualquier prueba voluntaria sigue el [protocolo de pruebas mínimas](TESTING_PROTOCOL.md) y empieza con la versión procesada en un clip breve con parada inmediata.
+
+### Integración continua
+
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) se ejecuta en cada push y Pull Request sobre Ubuntu. Instala `pkg-config`, `libasound2-dev` y `libpulse-dev`, prueba `misoff-core`, `misoff-ffi`, `misoff-audio` y `misoff-cli`, compila `misoff` en release y ejecuta `misoff bench`, que falla si algún escenario sintético no se aprueba. `misoff-gui` no se compila en CI porque requiere librerías gráficas de escritorio.
