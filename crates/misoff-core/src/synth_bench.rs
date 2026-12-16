@@ -673,6 +673,65 @@ mod tests {
         assert!(remaining < 0.75, "Crunch remaining: {remaining}");
     }
 
+    /// Audio after a long pause must sound as clear as at stream start (it used to come back
+    /// muffled for about a second), while triggers after the pause keep their relief.
+    #[test]
+    fn resume_after_silence_is_not_muffled_and_keeps_relief() {
+        let sr = 48_000;
+        let config = MisoffConfig {
+            channels: 1,
+            profile: TriggerProfileId::EatingAsmr,
+            ..MisoffConfig::default()
+        };
+        let run = |engine: &mut MisoffEngine, signal: &[f32]| {
+            let mut buf = signal.to_vec();
+            for chunk in buf.chunks_mut(480) {
+                engine.process_interleaved(chunk);
+            }
+            buf
+        };
+        let voice = gen_clean_female_voice(sr, 3.0);
+        let content: Vec<f32> = gen_music_harmonics(sr, 3.0)
+            .iter()
+            .zip(&voice)
+            .map(|(m, v)| m + v)
+            .collect();
+        let crunch = gen_chewing_crunch_triggers(sr, 3.0);
+        let silence = vec![0.0f32; 20 * sr as usize];
+        let first_second = SYNTH_LEN..SYNTH_LEN + sr as usize;
+
+        let mut fresh = MisoffEngine::new(config);
+        let fresh_out = run(&mut fresh, &content);
+        let mut resumed = MisoffEngine::new(config);
+        run(&mut resumed, &content);
+        run(&mut resumed, &content);
+        run(&mut resumed, &silence);
+        let resumed_out = run(&mut resumed, &content);
+
+        let input_hf = hf_rms(&content[..sr as usize]);
+        let fresh_hf = hf_rms(&fresh_out[first_second.clone()]) / input_hf;
+        let resumed_hf = hf_rms(&resumed_out[first_second]) / input_hf;
+        assert!(
+            resumed_hf > 0.89 && resumed_hf > 0.97 * fresh_hf,
+            "Highs kept in the first second after a pause: {resumed_hf} (fresh {fresh_hf})"
+        );
+
+        let mut fresh = MisoffEngine::new(config);
+        let fresh_crunch = run(&mut fresh, &crunch);
+        let mut resumed = MisoffEngine::new(config);
+        run(&mut resumed, &content);
+        run(&mut resumed, &silence);
+        let resumed_crunch = run(&mut resumed, &crunch);
+        let tail = SYNTH_LEN + sr as usize / 2..crunch.len();
+        let input_crunch = hf_rms(&crunch[tail.start - SYNTH_LEN..tail.end - SYNTH_LEN]);
+        let fresh_left = hf_rms(&fresh_crunch[tail.clone()]) / input_crunch;
+        let resumed_left = hf_rms(&resumed_crunch[tail]) / input_crunch;
+        assert!(
+            resumed_left < 1.05 * fresh_left && resumed_left < 0.8,
+            "Crunch left after a pause: {resumed_left} (fresh {fresh_left})"
+        );
+    }
+
     #[test]
     fn intensive_chewing_preserves_clean_audio_and_reduces_crunch() {
         let run = |signal: &[f32], profile| {
