@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use misoff_audio::{list_audio_devices, process_media_file, LiveMode, LiveSession, ProcessOptions};
 use misoff_core::dataset::extract_supervised_sequence;
 use misoff_core::profile::MisoffConfig;
-use misoff_core::{run_benchmark_suite_with_model, TriggerProfileId};
+use misoff_core::{run_benchmark_suite_with_model, EngineMode, TriggerProfileId};
 
 #[derive(Parser)]
 #[command(
@@ -477,12 +477,25 @@ fn cmd_process(
         ..MisoffConfig::default()
     };
 
+    let engine = match model {
+        Some(ref p) => match std::fs::read(p) {
+            Ok(bytes) => EngineMode::Hybrid {
+                model_bytes: Some(Arc::from(bytes)),
+                blend_alpha: model_blend,
+            },
+            Err(e) => {
+                eprintln!("Error leyendo modelo {}: {e}", p.display());
+                return ExitCode::FAILURE;
+            }
+        },
+        None => EngineMode::default(),
+    };
+
     let opts = ProcessOptions {
         config: cfg,
         start_sec: start,
         duration_sec: duration,
-        model_path: model,
-        model_blend,
+        engine,
     };
 
     match process_media_file(&input, &output, &opts) {

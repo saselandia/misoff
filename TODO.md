@@ -51,7 +51,7 @@ Pedir que piense en **las últimas cuatro semanas**, incluyendo las situaciones 
 
 ## Motor de audio e IA causal (`MisoffNetV2`)
 - [x] Entrenar en GPU (`training/train_misoffnet_v2.py`) un primer modelo real `.misoffnet` combinando *FOAMS*, *ESC-50*, *Zeroth-Korean* y *LibriSpeech* + simulación *close-mic* y embeberlo en `misoff-core` (`crates/misoff-core/models/misoff_default_v2.misoffnet`, `168 KB`, `0 MB` VRAM en uso).
-- [ ] Añadir selector en la GUI para cargar pesos `.misoffnet` alternativos o alternar entre modo híbrido y solo DSP.
+- [x] Añadir selector en la GUI para cargar pesos `.misoffnet` alternativos o alternar entre modo híbrido y solo DSP (`EngineMode` en `misoff-core`, grupo «Motor de detección» en la pestaña En Vivo; también aplica al Probador Seguro y al benchmark).
 - [ ] Ampliar `misoff bench` con métricas adicionales de inteligibilidad (STOI / SI-SDR por bandas de formantes).
 
 ## Plataformas y latencia mínima en vivo

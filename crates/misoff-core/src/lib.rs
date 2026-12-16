@@ -26,7 +26,8 @@ use suppressor::{MusicContext, SelectiveSuppressor};
 pub use estimator::{HybridNeuralEstimator, MisoffNetV2};
 pub use profile::TriggerProfileId;
 pub use synth_bench::{
-    run_benchmark_suite, run_benchmark_suite_with_model, BenchmarkReport, ScenarioResult,
+    run_benchmark_suite, run_benchmark_suite_with_mode, run_benchmark_suite_with_model,
+    BenchmarkReport, ScenarioResult,
 };
 
 /// Embedded GPU-trained causal `MisoffNetV2` weights (~168 KB, zero VRAM at runtime),
@@ -35,6 +36,43 @@ pub const EMBEDDED_MODEL_V2: &[u8] = include_bytes!("../models/misoff_default_v2
 /// Distilled V3 weights for the same causal MISOFFN2 architecture.
 pub const EMBEDDED_MODEL_V3: &[u8] = include_bytes!("../models/misoff_default_v3.misoffnet");
 pub const DEFAULT_NEURAL_BLEND: f32 = 0.50;
+
+/// Which trigger estimator backs a `MisoffEngine`.
+///
+/// Lets front-ends (GUI, CLI, FFI) switch between the default hybrid engine, a hybrid engine
+/// with alternative `.misoffnet` weights, and the pure psychoacoustic DSP path.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EngineMode {
+    /// DSP + neural estimator. `model_bytes = None` uses the embedded MisoffNetV3 weights.
+    Hybrid {
+        model_bytes: Option<Arc<[u8]>>,
+        blend_alpha: f32,
+    },
+    /// Pure psychoacoustic DSP estimator, no neural blending.
+    DspOnly,
+}
+
+impl Default for EngineMode {
+    fn default() -> Self {
+        Self::Hybrid {
+            model_bytes: None,
+            blend_alpha: DEFAULT_NEURAL_BLEND,
+        }
+    }
+}
+
+impl EngineMode {
+    /// Returns `true` when the mode's weights (if any) are a valid `MisoffNetV2` file.
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::Hybrid {
+                model_bytes: Some(bytes),
+                ..
+            } => MisoffNetV2::from_bytes(bytes).is_some(),
+            _ => true,
+        }
+    }
+}
 
 /// Real-time telemetry snapshot produced by `MisoffEngine`.
 #[derive(Debug, Clone, Copy, Default, Serialize)]
@@ -112,6 +150,27 @@ impl MisoffEngine {
     /// Creates a pure psychoacoustic DSP engine without neural blending (`~0.6%` of 1 CPU core).
     pub fn new_dsp_only(config: MisoffConfig) -> Self {
         Self::with_estimator(config, Box::new(PsychoacousticEstimator::new()))
+    }
+
+    /// Builds an engine for the requested `EngineMode`.
+    ///
+    /// Returns `None` only when `Hybrid` carries custom weights that are not a valid
+    /// `MisoffNetV2` file; callers decide whether to report it or fall back.
+    pub fn with_mode(config: MisoffConfig, mode: &EngineMode) -> Option<Self> {
+        match mode {
+            EngineMode::DspOnly => Some(Self::new_dsp_only(config)),
+            EngineMode::Hybrid {
+                model_bytes: Some(bytes),
+                blend_alpha,
+            } => Self::with_neural_bytes(config, bytes, *blend_alpha),
+            EngineMode::Hybrid {
+                model_bytes: None,
+                blend_alpha,
+            } => Some(
+                Self::with_neural_bytes(config, EMBEDDED_MODEL_V3, *blend_alpha)
+                    .unwrap_or_else(|| Self::new_dsp_only(config)),
+            ),
+        }
     }
 
     pub fn with_neural_bytes(

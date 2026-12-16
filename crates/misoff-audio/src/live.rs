@@ -3,7 +3,7 @@ use std::thread::JoinHandle;
 
 use misoff_core::erb::HOP_SIZE;
 use misoff_core::profile::MisoffConfig;
-use misoff_core::{MisoffEngine, TelemetrySnapshot};
+use misoff_core::{EngineMode, MisoffEngine, TelemetrySnapshot};
 use serde::{Deserialize, Serialize};
 
 use crate::control::{SharedControl, SharedTelemetry};
@@ -55,12 +55,35 @@ pub struct LiveSession {
 }
 
 impl LiveSession {
+    /// Starts a live session with the default hybrid engine (DSP + embedded `MisoffNetV2`).
     pub fn start(
         mode: LiveMode,
         input_device: Option<String>,
         output_device: Option<String>,
         initial_config: MisoffConfig,
     ) -> Result<Self, AudioError> {
+        Self::start_with_engine(
+            mode,
+            input_device,
+            output_device,
+            initial_config,
+            EngineMode::default(),
+        )
+    }
+
+    /// Starts a live session with an explicit estimator (hybrid, custom weights or DSP-only).
+    pub fn start_with_engine(
+        mode: LiveMode,
+        input_device: Option<String>,
+        output_device: Option<String>,
+        initial_config: MisoffConfig,
+        engine_mode: EngineMode,
+    ) -> Result<Self, AudioError> {
+        if !engine_mode.is_valid() {
+            return Err(AudioError::Stream(
+                "Archivo de modelo MisoffNetV2 inválido (cabecera o tamaño)".into(),
+            ));
+        }
         let mut cfg = initial_config.sanitized();
         cfg.sample_rate = 48_000;
         cfg.channels = 2;
@@ -112,7 +135,8 @@ impl LiveSession {
             let worker = std::thread::Builder::new()
                 .name("misoff-audio-rt".into())
                 .spawn(move || {
-                    let mut engine = MisoffEngine::new(cfg);
+                    let mut engine = MisoffEngine::with_mode(cfg, &engine_mode)
+                        .unwrap_or_else(|| MisoffEngine::new_dsp_only(cfg));
                     let rec = PulseSimpleStream::open_record(
                         capture_dev.as_deref(),
                         48_000,
@@ -194,6 +218,7 @@ impl LiveSession {
                 input_device,
                 output_device,
                 cfg,
+                engine_mode,
                 control,
                 telemetry,
                 last_error,
@@ -286,11 +311,13 @@ fn list_cpal_devices() -> AudioDevicesList {
 }
 
 #[cfg(not(target_os = "linux"))]
+#[allow(clippy::too_many_arguments)]
 fn start_cpal_session(
     _mode: LiveMode,
     input_device: Option<String>,
     output_device: Option<String>,
     cfg: MisoffConfig,
+    engine_mode: EngineMode,
     control: Arc<SharedControl>,
     telemetry: Arc<SharedTelemetry>,
     last_error: Arc<std::sync::Mutex<Option<String>>>,
@@ -329,7 +356,8 @@ fn start_cpal_session(
 
     let rb = HeapRb::<f32>::new(HOP_SIZE * 2 * 16);
     let (mut prod, mut cons) = rb.split();
-    let mut engine = MisoffEngine::new(cfg);
+    let mut engine = MisoffEngine::with_mode(cfg, &engine_mode)
+        .unwrap_or_else(|| MisoffEngine::new_dsp_only(cfg));
     let ctrl_in = Arc::clone(&control);
     let ctrl_out = Arc::clone(&control);
     let tel_out = Arc::clone(&telemetry);

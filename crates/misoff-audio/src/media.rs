@@ -6,7 +6,7 @@ use std::time::Instant;
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use misoff_core::erb::HOP_SIZE;
 use misoff_core::profile::MisoffConfig;
-use misoff_core::MisoffEngine;
+use misoff_core::{EngineMode, MisoffEngine};
 use serde::{Deserialize, Serialize};
 
 use crate::AudioError;
@@ -16,8 +16,8 @@ pub struct ProcessOptions {
     pub config: MisoffConfig,
     pub start_sec: Option<f64>,
     pub duration_sec: Option<f64>,
-    pub model_path: Option<std::path::PathBuf>,
-    pub model_blend: f32,
+    /// Hybrid (embedded or custom `.misoffnet` weights) or DSP-only estimator.
+    pub engine: EngineMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,17 +180,9 @@ impl StatsAccumulator {
 }
 
 fn build_engine(cfg: MisoffConfig, opts: &ProcessOptions) -> Result<MisoffEngine, AudioError> {
-    if let Some(ref mp) = opts.model_path {
-        let bytes = std::fs::read(mp)?;
-        MisoffEngine::with_neural_bytes(cfg, &bytes, opts.model_blend).ok_or_else(|| {
-            AudioError::Stream(format!(
-                "Archivo de modelo MISOFFN2 inválido: {}",
-                mp.display()
-            ))
-        })
-    } else {
-        Ok(MisoffEngine::new(cfg))
-    }
+    MisoffEngine::with_mode(cfg, &opts.engine).ok_or_else(|| {
+        AudioError::Stream("Archivo de modelo MISOFFN2 inválido (cabecera o tamaño)".into())
+    })
 }
 
 fn process_wav_native(
@@ -486,8 +478,7 @@ mod tests {
             },
             start_sec: None,
             duration_sec: None,
-            model_path: None,
-            model_blend: 0.5,
+            engine: EngineMode::default(),
         };
 
         let rep = process_media_file(&in_path, &out_path, &opts).unwrap();
