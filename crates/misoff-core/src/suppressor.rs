@@ -3,6 +3,61 @@ use std::f32::consts::PI;
 use crate::erb::{ErbFilterbank, HOP_SIZE, NUM_BINS, NUM_ERB_BANDS};
 use crate::profile::{MisoffConfig, TriggerProfile, TriggerProfileId};
 
+/// Causal evidence of a sustained musical bed. Energy continuity alone would
+/// also protect steady airflow, so require persistent bass or tonal peaks.
+#[derive(Default)]
+pub(crate) struct MusicContext {
+    mean_amplitude: f32,
+    mean_power: f32,
+    tonal_fraction: f32,
+    protection: f32,
+}
+
+impl MusicContext {
+    pub(crate) fn update(&mut self, spectrum: &[f32; NUM_BINS], erb: &ErbFilterbank) -> f32 {
+        let mut bass = 0.0;
+        let mut mids = 0.0;
+        let mut peak = 0.0_f32;
+        for (&power, &hz) in spectrum.iter().zip(&erb.bin_freqs_hz) {
+            if hz < 250.0 {
+                bass += power;
+            } else if hz < 4200.0 {
+                mids += power;
+                peak = peak.max(power);
+            } else {
+                break;
+            }
+        }
+        let power = spectrum.iter().sum::<f32>();
+        if !power.is_finite() {
+            *self = Self::default();
+            return 0.0;
+        }
+        let tonal =
+            power > 1e-6 && (bass > 0.50 * power || (mids > 0.03 * power && peak > 0.22 * mids));
+        let dt = HOP_SIZE as f32 / erb.sample_rate as f32;
+        let alpha = 1.0 - (-dt / 0.19).exp();
+        self.mean_amplitude += alpha * (power.sqrt() - self.mean_amplitude);
+        self.mean_power += alpha * (power - self.mean_power);
+        self.tonal_fraction += alpha * (u8::from(tonal) as f32 - self.tonal_fraction);
+
+        // E[amplitude]^2 / E[power] approaches one for sustained signals.
+        let continuity = self.mean_amplitude.powi(2) / (self.mean_power + 1e-9);
+        // Require stronger evidence to enter than to stay protected between beats.
+        let sustained = ((continuity - 0.82 + 0.14 * self.protection) / 0.08).clamp(0.0, 1.0);
+        let pitched =
+            ((self.tonal_fraction - 0.68 + 0.16 * self.protection) / 0.13).clamp(0.0, 1.0);
+        let target = sustained * pitched;
+        let tau = if target > self.protection {
+            0.025
+        } else {
+            0.42
+        };
+        self.protection += (1.0 - (-dt / tau).exp()) * (target - self.protection);
+        self.protection
+    }
+}
+
 /// Stereo-linked organic spectral suppressor + zero-cost lookahead HF micro-transient softener
 /// + optional Adaptive Velvet Comfort floor (warm low-level masking strictly during silent pauses).
 pub struct SelectiveSuppressor {
@@ -12,6 +67,11 @@ pub struct SelectiveSuppressor {
     target_gains: [f32; NUM_ERB_BANDS],
     smoothed_band_gains: [f32; NUM_ERB_BANDS],
     bin_gains: [f32; NUM_BINS],
+    chewing_envelope: f32,
+    /// Slow evidence (seconds) that the scene is sustained chewing without speech.
+    /// Keeps relief engaged between chews so each new onset arrives already softened.
+    chewing_scene: f32,
+    speech_hold_ms: f32,
     bypass_blend: f32, // 1.0 = active, 0.0 = bypassed
     // Zero-latency / pre-detected HF (>2 kHz) transient softener state per channel
     hf_lp_alpha: f32,
@@ -19,6 +79,12 @@ pub struct SelectiveSuppressor {
     hf_env: f32,
     hf_env_attack: f32,
     hf_env_release: f32,
+    // Chewing-scene midrange transient shaper (450 Hz - 2 kHz crunch body)
+    mid_lp_alpha: f32,
+    mid_lp_state: [f32; 2],
+    mid_fast_env: f32,
+    mid_slow_env: f32,
+    mid_slow_alpha: f32,
     // Optional Adaptive Velvet Comfort warm noise generator (deterministic zero-alloc)
     velvet_rng: u64,
     velvet_lp_alpha: f32,
@@ -40,12 +106,20 @@ impl SelectiveSuppressor {
             target_gains: [1.0; NUM_ERB_BANDS],
             smoothed_band_gains: [1.0; NUM_ERB_BANDS],
             bin_gains: [1.0; NUM_BINS],
+            chewing_envelope: 0.0,
+            chewing_scene: 0.0,
+            speech_hold_ms: 0.0,
             bypass_blend: 1.0,
             hf_lp_alpha: 1.0 - (-2.0 * PI * 2000.0 / sr).exp(),
             hf_lp_state: [0.0; 2],
             hf_env: 0.0,
             hf_env_attack: 1.0 - (-dt / 0.00025).exp(),
             hf_env_release: 1.0 - (-dt / 0.018).exp(),
+            mid_lp_alpha: 1.0 - (-2.0 * PI * 450.0 / sr).exp(),
+            mid_lp_state: [0.0; 2],
+            mid_fast_env: 0.0,
+            mid_slow_env: 0.0,
+            mid_slow_alpha: 1.0 - (-dt / 0.30).exp(),
             velvet_rng: 0x9E37_79B9_7F4A_7C15,
             velvet_lp_alpha: 1.0 - (-2.0 * PI * 2200.0 / sr).exp(),
             velvet_hp_alpha: 1.0 - (-2.0 * PI * 180.0 / sr).exp(),
@@ -57,6 +131,9 @@ impl SelectiveSuppressor {
     }
 
     pub fn reset(&mut self) {
+        self.chewing_envelope = 0.0;
+        self.chewing_scene = 0.0;
+        self.speech_hold_ms = 0.0;
         self.band_gains.fill(1.0);
         self.band_hold_frames.fill(0);
         self.target_gains.fill(1.0);
@@ -68,6 +145,9 @@ impl SelectiveSuppressor {
         self.velvet_hp_state.fill(0.0);
         self.velvet_env = 0.0;
         self.last_avg_attenuation_db = 0.0;
+        self.mid_lp_state = [0.0; 2];
+        self.mid_fast_env = 0.0;
+        self.mid_slow_env = 0.0;
     }
 
     #[inline]
@@ -83,6 +163,71 @@ impl SelectiveSuppressor {
         let lp = self.velvet_lp_state[ch];
         self.velvet_hp_state[ch] += self.velvet_hp_alpha * (lp - self.velvet_hp_state[ch]);
         lp - self.velvet_hp_state[ch]
+    }
+
+    fn apply_chewing_relief(
+        &mut self,
+        band_triggers: &[f32; NUM_ERB_BANDS],
+        speech_protect: f32,
+        effective_intensity: f32,
+        naturalness_floor: f32,
+        hop_ms: f32,
+        erb: &ErbFilterbank,
+    ) {
+        // Require activity across several oral bands. A single narrow peak
+        // should not duck the midrange. Release quickly when speech returns.
+        let mut activity = 0.0;
+        let mut count = 0;
+        for (b, &hz) in erb.band_centers_hz.iter().enumerate() {
+            if (1200.0..=9500.0).contains(&hz) {
+                activity += band_triggers[b];
+                count += 1;
+            }
+        }
+        let broadband = ((activity / count.max(1) as f32 - 0.10) / 0.22).clamp(0.0, 1.0);
+        let unvoiced = ((0.55 - speech_protect) / 0.28).clamp(0.0, 1.0);
+        // Carry the voice shield through unvoiced consonants between syllables.
+        self.speech_hold_ms = if speech_protect > 0.68 {
+            100.0
+        } else {
+            (self.speech_hold_ms - hop_ms).max(0.0)
+        };
+        let raw = if self.speech_hold_ms > 0.0 {
+            0.0
+        } else {
+            broadband * unvoiced
+        };
+        // Scene memory: rises over ~120 ms of chewing, decays over ~2.5 s of quiet,
+        // and collapses within ~15 ms when speech appears.
+        let scene_tau = if self.speech_hold_ms > 0.0 {
+            15.0
+        } else if raw > self.chewing_scene {
+            120.0
+        } else {
+            2500.0
+        };
+        self.chewing_scene += (1.0 - (-hop_ms / scene_tau).exp()) * (raw - self.chewing_scene);
+        let target = raw.max(0.85 * self.chewing_scene);
+        let tau_ms = if self.speech_hold_ms > 0.0 {
+            4.0
+        } else if target > self.chewing_envelope {
+            5.0
+        } else {
+            350.0
+        };
+        let alpha = 1.0 - (-hop_ms / tau_ms).exp();
+        self.chewing_envelope += alpha * (target - self.chewing_envelope);
+        let depth = self.chewing_envelope * effective_intensity;
+        let floor = naturalness_floor.max(0.10);
+        for (gain, &hz) in self
+            .smoothed_band_gains
+            .iter_mut()
+            .zip(&erb.band_centers_hz)
+        {
+            let weight =
+                ((hz - 150.0) / 240.0).clamp(0.0, 1.0) * ((23500.0 - hz) / 7500.0).clamp(0.0, 1.0);
+            *gain -= (*gain - floor).max(0.0) * depth * weight;
+        }
     }
 
     /// Updates spectral gains from trigger probabilities while enforcing no-muting floors,
@@ -149,15 +294,35 @@ impl SelectiveSuppressor {
             } else {
                 self.band_gains[b + 1]
             };
-            self.smoothed_band_gains[b] =
-                0.15 * prev + 0.70 * self.band_gains[b] + 0.15 * next;
+            self.smoothed_band_gains[b] = 0.15 * prev + 0.70 * self.band_gains[b] + 0.15 * next;
         }
 
-        // Telemetry: measure average attenuation in the active profile's critical bands
-        let (f_lo, f_hi) = if profile.id == TriggerProfileId::SubBassImpact {
-            (25.0, 165.0)
+        let intensive = profile.id == TriggerProfileId::EatingAsmr;
+        if intensive || self.chewing_envelope > 1e-5 {
+            self.apply_chewing_relief(
+                band_triggers,
+                if intensive { speech_protect } else { 1.0 },
+                effective_intensity,
+                config.naturalness_floor,
+                hop_ms,
+                erb,
+            );
         } else {
-            (1500.0, 12_000.0)
+            self.chewing_envelope = 0.0;
+            self.chewing_scene = 0.0;
+            self.speech_hold_ms = 0.0;
+        }
+        let scene = if intensive {
+            self.chewing_scene * effective_intensity
+        } else {
+            0.0
+        };
+
+        // Telemetry: measure average attenuation in the active profile's critical bands
+        let (f_lo, f_hi) = match profile.id {
+            TriggerProfileId::SubBassImpact => (25.0, 165.0),
+            TriggerProfileId::EatingAsmr => (350.0, 12_000.0),
+            _ => (1500.0, 12_000.0),
         };
         let mut atten_db_sum = 0.0f32;
         let mut crit_count = 0usize;
@@ -187,17 +352,67 @@ impl SelectiveSuppressor {
                     (self.bin_gains[k] + ton * (1.0 - self.bin_gains[k])).clamp(0.05, 1.0);
             }
             // Extra surgical damping on non-tonal broadband transient bins > 1.8 kHz
-            if profile.id != TriggerProfileId::SubBassImpact && fc >= 1800.0 && fc <= 12_500.0 {
+            // In a chewing scene, also damp onset bins down to 700 Hz (crunch body).
+            let lo_hz = if scene > 0.05 { 700.0 } else { 1800.0 };
+            if profile.id != TriggerProfileId::SubBassImpact && fc >= lo_hz && fc <= 12_500.0 {
                 let tr = bin_transient_ratio[k] * (1.0 - bin_tonality[k]) * effective_intensity;
                 if tr > 0.15 {
                     let floor = config.naturalness_floor.max(0.08);
-                    let extra = (1.0 - 0.35 * tr).clamp(0.65, 1.0);
+                    let depth = 0.35 + 0.40 * scene;
+                    let extra = (1.0 - depth * tr).clamp(1.0 - depth, 1.0);
                     self.bin_gains[k] = (self.bin_gains[k] * extra).clamp(floor, 1.0);
                 }
             }
         }
 
         &self.bin_gains
+    }
+
+    /// Chewing-scene transient shaper for the 450 Hz - 2 kHz crunch body. Limits how far a
+    /// fast onset can rise above the recent bed (~6 dB) instead of lowering the bed itself,
+    /// so the scene keeps its natural level while crunches lose their sharpness. It acts only
+    /// in a confirmed chewing scene (which collapses as soon as speech or music appears).
+    fn shape_mid_transients(
+        &mut self,
+        channels: usize,
+        hop_l: &mut [f32; HOP_SIZE],
+        hop_r: &mut [f32; HOP_SIZE],
+        scene: f32,
+        speech_protect: f32,
+        config: &MisoffConfig,
+    ) {
+        let depth = (scene * (1.0 - speech_protect)).clamp(0.0, 1.0);
+        let floor = config.naturalness_floor.max(0.18);
+        for i in 0..HOP_SIZE {
+            let xl = hop_l[i];
+            self.mid_lp_state[0] += self.mid_lp_alpha * (xl - self.mid_lp_state[0]);
+            // The HF softener already ran: split only what remains above 450 Hz.
+            let upper_l = xl - self.mid_lp_state[0];
+            let (peak, upper_r) = if channels == 2 {
+                let xr = hop_r[i];
+                self.mid_lp_state[1] += self.mid_lp_alpha * (xr - self.mid_lp_state[1]);
+                let u = xr - self.mid_lp_state[1];
+                (upper_l.abs().max(u.abs()), u)
+            } else {
+                (upper_l.abs(), 0.0)
+            };
+            let alpha = if peak > self.mid_fast_env {
+                self.hf_env_attack
+            } else {
+                self.hf_env_release
+            };
+            self.mid_fast_env += alpha * (peak - self.mid_fast_env);
+            self.mid_slow_env += self.mid_slow_alpha * (peak - self.mid_slow_env);
+            if depth < 0.02 || self.mid_fast_env < 1e-5 {
+                continue;
+            }
+            let limit = (2.0 * self.mid_slow_env / self.mid_fast_env).clamp(floor, 1.0);
+            let g = 1.0 - depth * (1.0 - limit);
+            hop_l[i] = self.mid_lp_state[0] + upper_l * g;
+            if channels == 2 {
+                hop_r[i] = self.mid_lp_state[1] + upper_r * g;
+            }
+        }
     }
 
     /// Zero-latency micro-transient softener with free 2.67 ms intra-hop pre-detection lookahead
@@ -219,11 +434,15 @@ impl SelectiveSuppressor {
         let combined_imp = impulse_score
             .max(pre_impulse_score * 0.92)
             .max(neural_transient_sting);
-        let drive = (combined_imp
-            * config.intensity
-            * self.bypass_blend
-            * (1.0 - 0.45 * speech_protect))
-            .clamp(0.0, 1.0);
+        let scene = if config.profile == TriggerProfileId::EatingAsmr {
+            self.chewing_scene * config.intensity * self.bypass_blend
+        } else {
+            0.0
+        };
+        let drive =
+            (combined_imp * config.intensity * self.bypass_blend * (1.0 - 0.45 * speech_protect))
+                .max(scene)
+                .clamp(0.0, 1.0);
 
         if drive < 0.02 {
             for i in 0..HOP_SIZE {
@@ -233,7 +452,8 @@ impl SelectiveSuppressor {
                 }
             }
         } else {
-            let min_hf_gain = (1.0 - 0.68 * drive).max(config.naturalness_floor.max(0.22));
+            let min_hf_gain = (1.0 - (0.68 + 0.14 * scene) * drive)
+                .max(config.naturalness_floor.max(0.22 - 0.04 * scene));
             for i in 0..HOP_SIZE {
                 let xl = hop_l[i];
                 self.hf_lp_state[0] += self.hf_lp_alpha * (xl - self.hf_lp_state[0]);
@@ -257,7 +477,11 @@ impl SelectiveSuppressor {
 
                 // Pre-triggered smooth ramp: when pre_impulse_score is active, lower threshold
                 // slightly so the very first samples of a saliva click are already rounded.
-                let thresh = if pre_impulse_score > 0.35 { 0.007 } else { 0.011 };
+                let thresh = if pre_impulse_score > 0.35 {
+                    0.007
+                } else {
+                    0.011
+                } * (1.0 - 0.5 * scene);
                 let excess = ((self.hf_env - thresh) / 0.055).clamp(0.0, 1.0);
                 let g_hf = 1.0 - excess * (1.0 - min_hf_gain);
 
@@ -267,6 +491,8 @@ impl SelectiveSuppressor {
                 }
             }
         }
+
+        self.shape_mid_transients(channels, hop_l, hop_r, scene, speech_protect, config);
 
         // Optional Adaptive Velvet Comfort Floor (Savard et al. source-veiling in silent pauses)
         // Never constant white noise: only gently fades in up to -42 dBFS (0.0079 linear) when

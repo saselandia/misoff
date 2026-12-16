@@ -192,8 +192,7 @@ impl MisoffNetV2 {
     pub const MAGIC: &'static [u8; 8] = b"MISOFFN2";
 
     fn gru_float_count() -> usize {
-        NEURAL_GROUPS
-            * (2 * NEURAL_GROUP_DIM * 3 * NEURAL_GROUP_DIM + 2 * NEURAL_GROUP_DIM * 3)
+        NEURAL_GROUPS * (2 * NEURAL_GROUP_DIM * 3 * NEURAL_GROUP_DIM + 2 * NEURAL_GROUP_DIM * 3)
     }
 
     pub fn expected_float_count() -> usize {
@@ -216,7 +215,11 @@ impl MisoffNetV2 {
             let arr = [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]];
             off += 4;
             let v = f32::from_le_bytes(arr);
-            if v.is_finite() { v } else { 0.0 }
+            if v.is_finite() {
+                v
+            } else {
+                0.0
+            }
         };
 
         let mut net = Self::default();
@@ -511,14 +514,24 @@ impl TriggerEstimator for HybridNeuralEstimator {
         }
 
         // 4. Two stacked Grouped-GRU(64, groups=2) layers (channel-shuffled between layers)
-        step_grouped_gru(&net.gru1, &self.conv_out, &mut self.gru1_state, &mut self.gru1_out);
+        step_grouped_gru(
+            &net.gru1,
+            &self.conv_out,
+            &mut self.gru1_state,
+            &mut self.gru1_out,
+        );
         // Interleave groups so gru2 mixes information across both groups
         let mut shuffled = [0.0f32; NEURAL_HIDDEN_DIM];
         for i in 0..NEURAL_GROUP_DIM {
             shuffled[i] = self.gru1_out[i * 2];
             shuffled[NEURAL_GROUP_DIM + i] = self.gru1_out[i * 2 + 1];
         }
-        step_grouped_gru(&net.gru2, &shuffled, &mut self.gru2_state, &mut self.gru2_out);
+        step_grouped_gru(
+            &net.gru2,
+            &shuffled,
+            &mut self.gru2_state,
+            &mut self.gru2_out,
+        );
 
         // 5. Output heads blended cleanly with psychoacoustic estimator
         let alpha = self.blend_alpha;

@@ -1,71 +1,73 @@
-# Arquitectura de Misoff (`docs/ARCHITECTURE.md`)
+# Arquitectura de Misoff
 
-Misoff separa estrictamente el **procesamiento de audio determinista y portable** de las capas de sistema operativo e interfaz de usuario.
+Misoff suaviza los sonidos detonantes en tiempo real y conserva su continuidad, junto con la claridad de voces, consonantes, risas, canto, música y ambiente. El procesamiento reside en un núcleo Rust portable que comparten las interfaces de escritorio, el procesamiento offline y las integraciones C.
 
-```
-                   +-----------------------------------+
-                   |        misoff-gui / misoff-cli    |
-                   |  (eframe/egui + clap, lock-free)  |
-                   +-----------------+-----------------+
-                                     |
-                   +-----------------v-----------------+
-                   |           misoff-audio            |
-                   | PipeWire/Pulse | cpal | ffmpeg/WAV|
-                   +-----------------+-----------------+
-                                     |
-        +----------------------------+----------------------------+
-        |                                                         |
-+-------v--------+                                       +--------v-------+
-|  misoff-core   | <--- Rust pure (#![forbid(unsafe)])   |   misoff-ffi   |
-|  DSP + Safety  |                                       |  C-ABI (.so/.a)|
-+----------------+                                       +----------------+
-                                                          Android / iOS /
-                                                          Windows / DSP
+```text
+misoff-gui / misoff-cli             → misoff-audio → misoff-core
+misoff-cli (bench y extract-features)             → misoff-core
+Integración C                       → misoff-ffi   → misoff-core
 ```
 
-## 1. `misoff-core` (Motor DSP y Seguridad Auditiva)
+## 1. Motor de audio en tiempo real (`misoff-core`)
 
-Restricciones de diseño:
-- `#![forbid(unsafe_code)]` en todo el crate.
-- **Cero asignaciones en el hilo de audio**: todos los buffers, planes FFT, tablas ERB y estados del estimador se pre-alocan en `MisoffEngine::new`.
+[`MisoffEngine::process_interleaved`](../crates/misoff-core/src/lib.rs) procesa audio `f32` mono o estéreo entrelazado en el mismo búfer. El crate mantiene `#![forbid(unsafe_code)]`. Los constructores reservan los búferes y preparan los planes FFT, las tablas ERB y el estado del estimador. El procesamiento por bloque y la actualización de parámetros evitan asignaciones en el hilo de audio. El objetivo de rendimiento es consumir menos del 1 % de un núcleo. La frecuencia de muestreo y el número de canales se fijan al construir el motor.
 
-### Cadena de señal (`48 kHz`, `FFT = 256`, `Hop = 128` -> `2.67 ms` hop / `5.33 ms` ventana)
+### Análisis, estimación y síntesis
 
-1. **Bloque de análisis STFT WOLA**:
-   - Ventana de análisis y síntesis `sqrt(Hann)` simétrica (`w[n]^2 + w[n + 128]^2 == 1.0`), lo que garantiza reconstrucción casi perfecta cuando el filtro está en reposo.
-2. **Banco de filtros ERB (`24 bandas`)**:
-   - Escala perceptual Glasberg–Moore de `0 Hz` a Nyquist (`24 kHz`).
-   - Proyección normalizada `bin -> banda` y `banda -> bin` con simetría conjugada estricta en la FFT compleja.
-3. **Extractor de características causal (`FeatureExtractor`)**:
-   - **Protección vocal 75–500 Hz**: autocorrelación normalizada en dominio diezmado (`24 kHz`, retardos `48..=320`) que cubre voces masculinas graves y voces femeninas agudas o risas, junto con envolvente silábica (`speech_context`) para proteger consonantes adyacentes (`/t/`, `/k/`, `/p/`, `/s/`).
-   - **F1 `impulse_score`**: paso-alto `> 1.5 kHz` en sub-bloques de `32` muestras (`0.67 ms`) para capturar chasquidos húmedos y crujidos instantáneos.
-   - **F2 `hf_flux`**: flujo espectral positivo en `1.5–12 kHz`.
-   - **F3 `wet_flatness`**: planitud espectral húmeda en `1.2–9 kHz` discriminada frente a sibilancia `/s/` pura.
-   - **F4 `roughness_score`**: modulación rápida de envolvente (`15–120 Hz`) característica de crujidos y masticación.
-   - **F5 `burst_density`**: densidad temporal con fuga de trenes de micro-impulsos.
-   - **F6 `airflow_score`**: turbulencia sostenida no sonora (`600 Hz – 6 kHz`) para respiración y sorbos.
-   - **Tonalidad por bin (`bin_tonality`)**: protección de picos armónicos de voz y música.
-4. **Estimador enchufable (`TriggerEstimator`)**:
-   - `PsychoacousticEstimator`: operativo desde el día 1 con pesos configurables por `TriggerProfile`.
-   - `HybridNeuralEstimator`: formato compacto versionado `MisoffNetV1` (MLP/GRU causal en Rust puro sin heap) que puede combinar una micro-red entrenada en GPU (RTX 4070 Ti SUPER) con el estimador psicoacústico.
-5. **Supresor selectivo (`SelectiveSuppressor`)**:
-   - **Enlace estéreo** (analiza L+R coherente y aplica la misma curva de ganancia a ambos canales).
-   - **Piso de naturalidad** (nunca mutea: bandas `< 400 Hz` permanecen casi intactas y las bandas críticas tienen un piso mínimo configurable, p. ej. `-17 dB`).
-   - **Suavizador de micro-transitorios** en alta frecuencia (`> 2 kHz`) para redondear el impacto inicial de chasquidos sin oscurecer el habla.
-   - **Suavizado espectral `[0.15, 0.70, 0.15]` y temporal orgánico** (ataque rápido, hold breve y release suave) + rampa de bypass de `20 ms` sin clics.
-6. **Cadena de seguridad auditiva (`HearingSafetyChain`)**:
-   - Sanitizador `NaN`/`Inf`.
-   - Filtro DC `20 Hz` por canal.
-   - Guardia anti-acople (detecta picos estrechos sostenidos cuando `anti_feedback = true`).
-   - Limitador suave de techo configurable (`-1.0 dBFS` por defecto).
+1. **WOLA asimétrica.** Cada salto de 128 muestras actualiza una ventana causal de 512 muestras. La síntesis usa las 256 muestras más recientes de la IFFT. El par de ventanas mantiene una suma de productos unitaria en el solapamiento para reconstruir la señal con ganancia unitaria. A 48 kHz, cada salto dura **2,67 ms**, la resolución es **93,75 Hz por bin** y la latencia algorítmica es **256 muestras (5,33 ms)**. La captura y la reproducción añaden la latencia de sus propios búferes. [Ventanas y constantes WOLA](../crates/misoff-core/src/erb.rs)
+2. **Banco de 32 bandas ERB.** Los centros cubren de 30 Hz a `min(0,96 × Nyquist, 20 500 Hz)` en la escala Glasberg–Moore. Los pesos normalizados proyectan la potencia de los 257 bins únicos a las bandas y devuelven las ganancias a los bins. En estéreo, el análisis combina la potencia de ambos canales con la de su suma coherente. [Banco ERB](../crates/misoff-core/src/erb.rs) · [Análisis por salto](../crates/misoff-core/src/lib.rs)
+3. **Características causales.** `FeatureExtractor` combina autocorrelación en la señal diezmada y peine armónico para detectar periodicidad de **70–800 Hz**. El contexto silábico ayuda a preservar consonantes adyacentes. La detección usa impulsividad, flujo espectral, planitud, rugosidad de modulación, densidad de ráfagas y turbulencia, además de distinguir tonalidad y transitorios por bin. La predetección a 2,2 kHz usa el salto entrante para ajustar el suavizado temporal antes de emitir el siguiente bloque de salida, aprovechando los búferes WOLA. [Extracción de características](../crates/misoff-core/src/features.rs)
+4. **Estimación híbrida.** `TriggerEstimator` combina la estimación psicoacústica con `MisoffNetV3` por defecto. Por cada salto estima actividad detonante por banda ERB, protección vocal y presencia de transitorios. [Estimadores](../crates/misoff-core/src/estimator.rs)
+5. **Supresión selectiva.** `SelectiveSuppressor` limita la ganancia objetivo de cada banda a un máximo de 1 (0 dB) y conserva el mayor de los dos pisos de naturalidad, el del perfil y `naturalness_floor`. Aplica ataque, retención y liberación por perfil, suavizado entre bandas y protección de picos armónicos antes de la síntesis. Usa la misma curva de ganancia en ambos canales y aplica la misma ganancia real a los bins conjugados `k` y `N - k`. Tras la síntesis suaviza los microtransitorios de alta frecuencia. El bypass reduce progresivamente el alivio con una rampa nominal de 20 ms y mantiene la cadena de seguridad activa. [Supresor](../crates/misoff-core/src/suppressor.rs) · [Aplicación de ganancias](../crates/misoff-core/src/lib.rs)
 
-## 2. `misoff-ffi` (C-ABI Multiplataforma)
-Expone `include/misoff.h` y compila como librería compartida y estática (`cdylib`, `staticlib`) para enlazar con:
-- **Android**: C++ (Oboe / AAudio) + Kotlin/JNI.
-- **iOS / iPhone**: Swift (`AVAudioEngine` / Audio Unit `AUv3`).
-- **Windows / Linux**: módulos nativos o integraciones externas.
+### DSP y MisoffNetV3
 
-## 3. `misoff-audio` (Audio en vivo y procesador seguro)
-- **Linux**: PipeWire vía `libpulse-simple` + gestión automática de `module-null-sink` (`Misoff (Audio Aliviado)`) con restauración garantizada del sink por defecto al salir.
-- **Windows / otros**: `cpal` + `ringbuf` SPSC lock-free (WASAPI / CoreAudio).
-- **Medios offline**: WAV nativo (`hound`) y vídeos/audios (`MP4`, `MKV`, `WEBM`, `MP3`, etc.) mediante `ffmpeg` manteniendo intacta la pista de vídeo (`-c:v copy`) con pipelines sin deadlock.
+`MisoffEngine::new` carga [el modelo embebido](../crates/misoff-core/models/misoff_default_v3.misoffnet) con `DEFAULT_NEURAL_BLEND = 0.50`. Si falla la carga, usa el estimador psicoacústico. `new_dsp_only` selecciona ese estimador explícitamente y `with_neural_bytes` admite pesos externos. Los pesos V3 conservan la arquitectura causal de `MisoffNetV2`. El formato `MISOFFN2` contiene 8 bytes de cabecera y 42 914 parámetros `f32` en orden little-endian, para un total de **171 664 bytes**. [Constructores](../crates/misoff-core/src/lib.rs) · [Formato e inferencia](../crates/misoff-core/src/estimator.rs)
+
+La entrada de 44 características contiene 32 energías log-ERB normalizadas, seis variaciones de energía por grupo de bandas y seis descriptores psicoacústicos. La red aplica `Linear(44 → 64)`, LayerNorm y SiLU, seguidas de una Conv1D causal `64 → 64` de kernel 3 con SiLU y dos GRU de 64 unidades en dos grupos, con reordenamiento de canales entre capas. Las 34 salidas sigmoides se mezclan con las del DSP y corresponden a 32 bandas detonantes, `speech_shield` y `transient_sting`. La inferencia se ejecuta en CPU en Rust puro, sin asignaciones por salto ni demora algorítmica adicional. La extracción de entrenamiento con `misoff extract-features` comparte `NeuralFeatureNormalizer` con la inferencia. [Estimador híbrido](../crates/misoff-core/src/estimator.rs) · [Extracción para entrenamiento](../crates/misoff-core/src/dataset.rs) · [Entrenamiento offline](../training/README.md)
+
+### Perfiles y seguridad auditiva
+
+Los perfiles integrados son `EatingMouth`, `EatingAsmr`, `VoiceCloseMic`, `BreathingSniff`, `ClicksTapping`, `SubBassImpact` y `Balanced`. El microvelo cálido es opcional, viene desactivado y se modula con la atenuación activa y el nivel de protección vocal. [Perfiles y configuración](../crates/misoff-core/src/profile.rs) · [Microvelo](../crates/misoff-core/src/suppressor.rs)
+
+El perfil opcional **Masticación intensiva (ASMR)** (`--profile asmr`, ID 6 en C) usa la actividad media de las bandas de 1,2 a 9,5 kHz y la protección vocal de V3 para atenuar también el cuerpo de la masticación. La envolvente tiene un ataque de 5 ms y una liberación de 350 ms entre impulsos. Cuando aumenta la confianza vocal, la reducción adicional se retira con una constante de 4 ms y la protección se mantiene durante 100 ms para cubrir consonantes. La telemetría de este perfil promedia las ganancias entre 350 Hz y 12 kHz antes del refinamiento por bin.
+
+Dentro del mismo perfil, tres mecanismos causales separan masticación, música y voz sin cambiar de modo:
+
+- **Contexto musical (`MusicContext`)**. Mide continuidad de energía (`E[amplitud]² / E[potencia]` con constante de 190 ms) y presencia sostenida de graves o picos tonales hasta 4,2 kHz. Con histéresis (entrada exigente, permanencia más fácil entre golpes de percusión), reduce la intensidad de alivio hasta un 99 % mientras dura una base musical. La protección se activa en ~25 ms y se libera en ~420 ms.
+- **Memoria de escena de masticación**. Una segunda envolvente lenta sube en ~120 ms de masticación sin voz, decae en ~2,5 s y se anula en ~15 ms cuando aparece habla. Mantiene la reducción entre bocados (al menos el 85 % de la escena) para que cada nuevo ataque llegue ya suavizado. En escena, el refinamiento por bin amortigua transitorios desde 700 Hz y el suavizador temporal de agudos baja su umbral y su ganancia mínima.
+- **Moldeador de transitorios en medios (450 Hz – 2 kHz)**. Solo en escena de masticación, limita cuánto puede sobresalir un ataque rápido sobre el lecho reciente (~6 dB, envolvente lenta de 300 ms) en lugar de bajar el lecho entero. Respeta el piso de naturalidad y se desactiva con la protección vocal.
+
+Todo el estado es escalar y preasignado, por lo que se mantienen las cero asignaciones y los 5,33 ms de latencia.
+
+- **Sanitización y DC.** El motor sustituye `NaN` e infinitos de entrada por cero. En la salida, la cadena vuelve a sanear las muestras y aplica un filtro de bloqueo DC de **20 Hz** por canal.
+- **Guardia antiacople.** Si `anti_feedback` está activo, detecta picos estrechos persistentes y aplica un filtro de rechazo en el dominio espectral antes de la síntesis. `LiveSession` activa esta protección al iniciar el modo de micrófono. Las integraciones que usan el motor directamente deben activarla al enviar señal de micrófono a auriculares.
+- **Guardia contra shock acústico (TTTS).** Compara una envolvente rápida con una de referencia tras un paso alto de 1 kHz. Atenúa las subidas repentinas cuando la envolvente rápida supera aproximadamente −18 dBFS y se sitúa más de 18 dB por encima de la referencia.
+- **Limitador True-Peak 4×.** Aplica una rodilla suave, estima picos entre muestras mediante un FIR polifásico de 4 fases y 12 coeficientes por fase, y limita la salida con un techo configurable de **−1,0 dBFS por defecto**. La telemetría publica el pico de muestra y la estimación que usa el limitador.
+- **Dosis estimada WHO-ITU H.870.** Integra la energía ERB con ponderación A y ganancias aproximadas, usando una referencia nominal de 94 dBA a 0 dBFS. `dose_pct_weekly_sensitive` expresa el acumulado del motor como porcentaje de un presupuesto semanal sensible de **0,40 Pa²·h**. El acumulado se reinicia al restablecer el motor y la estimación depende de la referencia nominal del dispositivo.
+
+[Cadena de seguridad y telemetría](../crates/misoff-core/src/safety.rs) · [Activación desde la sesión en vivo](../crates/misoff-audio/src/live.rs)
+
+## 2. Integración en vivo y offline (`misoff-audio`)
+
+- **Linux.** La sesión usa `libpulse-simple` a través de PulseAudio o de la capa de compatibilidad de PipeWire. El modo de audio del sistema crea `misoff_filter` con `pactl`, captura `misoff_filter.monitor` y reproduce en la salida seleccionada o en el sink predeterminado original. La sesión rechaza explícitamente `misoff_filter` como salida. Cada `PulseSimpleStream` se abre, se usa y se libera en el mismo hilo de audio. Al detener la sesión, la limpieza intenta restaurar el sink original y descargar el módulo mediante `pactl`. [Sesión en vivo](../crates/misoff-audio/src/live.rs) · [Streams PulseAudio](../crates/misoff-audio/src/linux_pulse.rs) · [Sink virtual](../crates/misoff-audio/src/pipewire_sink.rs)
+- **Windows y macOS.** El backend `cpal` abre dispositivos de entrada y salida y comunica sus callbacks mediante un búfer circular SPSC. [Backend de dispositivos](../crates/misoff-audio/src/live.rs)
+- **Medios offline.** El procesador usa `hound` para WAV y `ffmpeg` para otros formatos. Al generar vídeo, copia la pista de vídeo con `-c:v copy` y codifica el audio procesado en AAC. [Procesador de medios](../crates/misoff-audio/src/media.rs)
+- **Presets.** La configuración personal se guarda en `$XDG_CONFIG_HOME/misoff/presets.json` o `~/.config/misoff/presets.json` en Linux y en `%APPDATA%\misoff\presets.json` en Windows. [Almacenamiento de presets](../crates/misoff-audio/src/presets.rs)
+
+## 3. ABI de C y plataformas (`misoff-ffi`)
+
+[`misoff.h`](../crates/misoff-ffi/include/misoff.h) expone un handle opaco, constructores con el modelo embebido o pesos externos, ajuste de parámetros, procesamiento `f32` en el mismo búfer, telemetría y consulta de latencia en muestras. El crate se compila como biblioteca compartida, estática y `rlib`.
+
+Windows, Linux y Android son las plataformas objetivo principales e iOS es secundaria. El backend nativo de PipeWire, WASAPI Process Loopback, las integraciones móviles y el modo transparencia en el propio auricular figuran en la [hoja de ruta](../TODO.md).
+
+## 4. Verificación
+
+```sh
+cargo test --workspace
+cargo build --release --workspace
+./target/release/misoff bench
+./target/release/misoff devices
+```
+
+La validación de audio comienza con el benchmark y el análisis objetivo offline. El proyecto busca cubrir así más del 95 % de la validación antes de pedir escucha a voluntarios. Cualquier prueba voluntaria sigue el [protocolo de pruebas mínimas](TESTING_PROTOCOL.md) y empieza con la versión procesada en un clip breve con parada inmediata.

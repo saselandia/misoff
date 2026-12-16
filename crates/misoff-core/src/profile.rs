@@ -21,6 +21,8 @@ pub enum TriggerProfileId {
     VoiceCloseMic = 4,
     /// Structural low-frequency impacts (footsteps, muffled bass thumping 25 - 145 Hz).
     SubBassImpact = 5,
+    /// Sustained close-mic chewing with adaptive midrange relief.
+    EatingAsmr = 6,
 }
 
 impl TriggerProfileId {
@@ -32,6 +34,7 @@ impl TriggerProfileId {
             3 => Self::Balanced,
             4 => Self::VoiceCloseMic,
             5 => Self::SubBassImpact,
+            6 => Self::EatingAsmr,
             _ => Self::Balanced,
         }
     }
@@ -39,6 +42,7 @@ impl TriggerProfileId {
     pub fn from_name(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "eating" | "eating_mouth" | "mouth" | "boca" | "comida" => Some(Self::EatingMouth),
+            "asmr" | "eating-asmr" | "eating_asmr" => Some(Self::EatingAsmr),
             "breathing" | "breathing_sniff" | "sniff" | "respiracion" => Some(Self::BreathingSniff),
             "clicks" | "clicks_tapping" | "tapping" | "clics" => Some(Self::ClicksTapping),
             "balanced" | "universal" | "equilibrado" => Some(Self::Balanced),
@@ -55,6 +59,7 @@ impl TriggerProfileId {
     pub fn label_es(self) -> &'static str {
         match self {
             Self::EatingMouth => "Boca y Masticación",
+            Self::EatingAsmr => "Masticación intensiva (ASMR)",
             Self::BreathingSniff => "Respiración y Sorbos",
             Self::ClicksTapping => "Clics y Tecleo",
             Self::Balanced => "Universal Equilibrado",
@@ -67,6 +72,9 @@ impl TriggerProfileId {
         match self {
             Self::EatingMouth => {
                 "Suaviza chasquidos húmedos, labios, masticación y crujidos manteniendo voces y risas."
+            }
+            Self::EatingAsmr => {
+                "Para comida en primer plano. Reduce también los medios durante la masticación y recupera claridad al detectar voz."
             }
             Self::BreathingSniff => {
                 "Atenúa turbulencia nasal, sorbos, respiración audible y carraspeo sin apagar el habla."
@@ -86,8 +94,9 @@ impl TriggerProfileId {
         }
     }
 
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::EatingMouth,
+        Self::EatingAsmr,
         Self::VoiceCloseMic,
         Self::BreathingSniff,
         Self::ClicksTapping,
@@ -150,7 +159,7 @@ impl TriggerProfile {
             };
 
             band_sensitivity[b] = match id {
-                TriggerProfileId::EatingMouth => {
+                TriggerProfileId::EatingMouth | TriggerProfileId::EatingAsmr => {
                     if fc < 300.0 {
                         0.06
                     } else if fc < 900.0 {
@@ -225,7 +234,7 @@ impl TriggerProfile {
         }
 
         match id {
-            TriggerProfileId::EatingMouth => Self {
+            TriggerProfileId::EatingMouth | TriggerProfileId::EatingAsmr => Self {
                 id,
                 impulse_weight: 0.36,
                 hf_flux_weight: 0.20,

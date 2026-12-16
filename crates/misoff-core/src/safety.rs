@@ -331,8 +331,7 @@ fn build_polyphase_4x_sinc() -> [[f32; TP_TAPS]; 4] {
                 (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x)
             };
             let w_pos = idx / (total_taps as f64 - 1.0);
-            let blackman = 0.42
-                - 0.5 * (2.0 * std::f64::consts::PI * w_pos).cos()
+            let blackman = 0.42 - 0.5 * (2.0 * std::f64::consts::PI * w_pos).cos()
                 + 0.08 * (4.0 * std::f64::consts::PI * w_pos).cos();
             let h = sinc * blackman;
             raw[t] = h;

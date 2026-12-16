@@ -30,6 +30,7 @@ typedef struct MisoffTelemetryC {
  * 3 = Universal Balanced
  * 4 = Voice Close-Mic (YouTube / Podcasts / Streams)
  * 5 = Sub-Bass Impacts (Footsteps / Muffled Bass 25-145 Hz)
+ * 6 = Intensive chewing (ASMR)
  */
 MisoffHandle* misoff_create(uint32_t sample_rate, uint32_t channels, uint32_t profile_id);
 MisoffHandle* misoff_create_with_model(

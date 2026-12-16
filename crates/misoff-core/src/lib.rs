@@ -21,7 +21,7 @@ use estimator::{PsychoacousticEstimator, TriggerEstimator};
 use features::{FeatureExtractor, FrameFeatures};
 use profile::{MisoffConfig, TriggerProfile};
 use safety::HearingSafetyChain;
-use suppressor::SelectiveSuppressor;
+use suppressor::{MusicContext, SelectiveSuppressor};
 
 pub use estimator::{HybridNeuralEstimator, MisoffNetV2};
 pub use profile::TriggerProfileId;
@@ -32,6 +32,8 @@ pub use synth_bench::{
 /// Embedded GPU-trained causal `MisoffNetV2` weights (~168 KB, zero VRAM at runtime),
 /// trained on FOAMS, ESC-50, Zeroth-Korean, and LibriSpeech mixtures.
 pub const EMBEDDED_MODEL_V2: &[u8] = include_bytes!("../models/misoff_default_v2.misoffnet");
+/// Distilled V3 weights for the same causal MISOFFN2 architecture.
+pub const EMBEDDED_MODEL_V3: &[u8] = include_bytes!("../models/misoff_default_v3.misoffnet");
 pub const DEFAULT_NEURAL_BLEND: f32 = 0.50;
 
 /// Real-time telemetry snapshot produced by `MisoffEngine`.
@@ -72,6 +74,7 @@ pub struct MisoffEngine {
     features: FrameFeatures,
     estimator: Box<dyn TriggerEstimator>,
     suppressor: SelectiveSuppressor,
+    music: MusicContext,
     safety: HearingSafetyChain,
     fft_fwd: Arc<dyn Fft<f32>>,
     fft_inv: Arc<dyn Fft<f32>>,
@@ -100,9 +103,9 @@ pub struct MisoffEngine {
 
 impl MisoffEngine {
     /// Creates the default hybrid engine combining causal psychoacoustic DSP with the
-    /// embedded `MisoffNetV2` micro-neural model (`~168 KB`, `0 MB` VRAM, `< 1%` of 1 CPU core).
+    /// embedded MisoffNetV3 weights (168 KiB, CPU inference).
     pub fn new(config: MisoffConfig) -> Self {
-        Self::with_neural_bytes(config, EMBEDDED_MODEL_V2, DEFAULT_NEURAL_BLEND)
+        Self::with_neural_bytes(config, EMBEDDED_MODEL_V3, DEFAULT_NEURAL_BLEND)
             .unwrap_or_else(|| Self::new_dsp_only(config))
     }
 
@@ -148,6 +151,7 @@ impl MisoffEngine {
             features: FrameFeatures::default(),
             estimator,
             suppressor,
+            music: MusicContext::default(),
             safety,
             fft_fwd,
             fft_inv,
@@ -190,6 +194,7 @@ impl MisoffEngine {
         cfg.sample_rate = self.config.sample_rate;
         cfg.channels = self.config.channels;
         if cfg.profile != self.config.profile {
+            self.music = MusicContext::default();
             self.profile = TriggerProfile::for_id(cfg.profile, &self.erb.band_centers_hz);
         }
         self.safety.set_ceiling_db(cfg.safety_ceiling_db);
@@ -218,6 +223,7 @@ impl MisoffEngine {
         self.features_extractor.reset();
         self.estimator.reset();
         self.suppressor.reset();
+        self.music = MusicContext::default();
         self.safety.reset();
         self.in_ring_l.fill(0.0);
         self.in_ring_r.fill(0.0);
@@ -320,13 +326,21 @@ impl MisoffEngine {
             &mut transient_sting,
         );
 
+        // Apply the same music protection to the spectral and transient paths.
+        let mut relief = self.config;
+        if relief.profile == TriggerProfileId::EatingAsmr {
+            let protection = self.music.update(&self.mag_sq, &self.erb);
+            relief.intensity *= 1.0 - 0.99 * protection;
+            relief.comfort_velvet_level *= 1.0 - protection;
+        }
+
         // 4. Selective stereo-linked ERB + tonal/transient bin gains + howling safety guard
         let gains_ref = self.suppressor.compute_bin_gains(
             &self.band_triggers,
             &self.features.bin_tonality,
             &self.features.bin_transient_ratio,
             speech_protect,
-            &self.config,
+            &relief,
             &self.profile,
             &self.erb,
         );
@@ -341,7 +355,7 @@ impl MisoffEngine {
 
         // Estimate band gains for H.870 A-weighted dose tracking
         for b in 0..NUM_ERB_BANDS {
-            self.band_gains_est[b] = (1.0 - self.band_triggers[b] * self.config.intensity * 0.85)
+            self.band_gains_est[b] = (1.0 - self.band_triggers[b] * relief.intensity * 0.85)
                 .clamp(self.config.naturalness_floor, 1.0);
         }
         self.safety
@@ -398,7 +412,7 @@ impl MisoffEngine {
             self.features.pre_impulse_score,
             transient_sting,
             speech_protect,
-            &self.config,
+            &relief,
         );
 
         // 7. Medical-grade Hearing Safety Chain (DC, Anti-Shock TTTS, 4x True-Peak ceiling)

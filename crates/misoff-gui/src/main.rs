@@ -225,14 +225,10 @@ impl eframe::App for MisoffGuiApp {
                             .color(egui::Color32::from_rgb(120, 210, 175)),
                     );
                     let (status_txt, status_col) = match &self.session {
-                        Some(_) if self.bypass => (
-                            "En pausa (Bypass)",
-                            egui::Color32::from_rgb(225, 190, 110),
-                        ),
-                        Some(_) => (
-                            "Protección activa",
-                            egui::Color32::from_rgb(110, 220, 175),
-                        ),
+                        Some(_) if self.bypass => {
+                            ("En pausa (Bypass)", egui::Color32::from_rgb(225, 190, 110))
+                        }
+                        Some(_) => ("Protección activa", egui::Color32::from_rgb(110, 220, 175)),
                         None => ("Detenido", egui::Color32::from_rgb(150, 160, 165)),
                     };
                     ui.label(egui::RichText::new(format!("● {status_txt}")).color(status_col));
@@ -323,11 +319,12 @@ impl MisoffGuiApp {
             } else {
                 "Activar alivio en vivo"
             };
-            let btn = egui::Button::new(egui::RichText::new(btn_label).size(15.0)).fill(if active {
-                egui::Color32::from_rgb(145, 70, 70)
-            } else {
-                egui::Color32::from_rgb(45, 125, 105)
-            });
+            let btn =
+                egui::Button::new(egui::RichText::new(btn_label).size(15.0)).fill(if active {
+                    egui::Color32::from_rgb(145, 70, 70)
+                } else {
+                    egui::Color32::from_rgb(45, 125, 105)
+                });
             if ui.add_sized([200.0, 36.0], btn).clicked() {
                 self.toggle_live();
             }
@@ -358,7 +355,7 @@ impl MisoffGuiApp {
 
         ui.add_space(10.0);
         ui.group(|ui| {
-            ui.label(egui::RichText::new("Perfil de detonantes (6 modos especializados)").strong());
+            ui.label(egui::RichText::new("Perfil de detonantes").strong());
             ui.horizontal_wrapped(|ui| {
                 for p in TriggerProfileId::ALL {
                     if ui
@@ -434,7 +431,9 @@ impl MisoffGuiApp {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label("Preset:");
-                ui.add(egui::TextEdit::singleline(&mut self.preset_name_input).desired_width(140.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.preset_name_input).desired_width(140.0),
+                );
                 if ui.button("Guardar").clicked() {
                     let name = self.preset_name_input.trim().to_string();
                     if !name.is_empty() {
@@ -701,7 +700,7 @@ impl MisoffGuiApp {
             ui.label("• Pre-detección gratuita intra-hop (2.67 ms) + separación causal Transitorio/Tonal.");
             ui.label("• Limitador True-Peak 4x (ITU-R BS.1770-4) + Anti-Shock TTTS + Dosis WHO-ITU H.870.");
             ui.label("• Piso de naturalidad anti-muteo + Micro-velo cálido adaptativo opcional.");
-            ui.label("• Motor híbrido activo: DSP psicoacústico + MisoffNetV2 entrenado (168 KB embebido, 0 MB VRAM).");
+            ui.label("• Motor híbrido activo: DSP psicoacústico + MisoffNetV3 entrenado (168 KB embebido, 0 MB VRAM).");
         });
 
         ui.add_space(8.0);
@@ -744,7 +743,11 @@ impl MisoffGuiApp {
                         ui.colored_label(col, if s.passed { "[OK]" } else { "[FALLO]" });
                         ui.label(format!(
                             "{}: ΔRMS {:+.2} dB | Alivio {:.2} dB | TP {:.2} dBFS | {}",
-                            s.name, s.rms_delta_db, s.hf_attenuation_db, s.true_peak_out_dbfs, s.notes
+                            s.name,
+                            s.rms_delta_db,
+                            s.hf_attenuation_db,
+                            s.true_peak_out_dbfs,
+                            s.notes
                         ));
                     });
                 }

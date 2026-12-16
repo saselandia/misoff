@@ -184,7 +184,7 @@ fn build_engine(cfg: MisoffConfig, opts: &ProcessOptions) -> Result<MisoffEngine
         let bytes = std::fs::read(mp)?;
         MisoffEngine::with_neural_bytes(cfg, &bytes, opts.model_blend).ok_or_else(|| {
             AudioError::Stream(format!(
-                "Archivo de modelo MisoffNetV2 inválido: {}",
+                "Archivo de modelo MISOFFN2 inválido: {}",
                 mp.display()
             ))
         })
@@ -292,7 +292,9 @@ fn process_via_ffmpeg(
     dec_cmd
         .arg("-i")
         .arg(input)
-        .args(["-vn", "-sn", "-dn", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"])
+        .args([
+            "-vn", "-sn", "-dn", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1",
+        ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -316,8 +318,7 @@ fn process_via_ffmpeg(
         }
         enc_cmd.arg("-i").arg(input);
     }
-    enc_cmd
-        .args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"]);
+    enc_cmd.args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"]);
     if !audio_only {
         enc_cmd.args([
             "-map",

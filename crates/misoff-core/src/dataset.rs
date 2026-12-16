@@ -29,11 +29,7 @@ impl NeuralFeatureNormalizer {
     }
 
     #[inline]
-    pub fn build_input_vec(
-        &mut self,
-        features: &FrameFeatures,
-        out: &mut [f32; NEURAL_INPUT_DIM],
-    ) {
+    pub fn build_input_vec(&mut self, features: &FrameFeatures, out: &mut [f32; NEURAL_INPUT_DIM]) {
         const NORM_ALPHA: f32 = 0.0018;
         for b in 0..NUM_ERB_BANDS {
             let log_e = (features.band_energy[b] + 1e-9).ln();
@@ -151,8 +147,9 @@ pub fn extract_supervised_sequence(
         tgt_vec[NUM_ERB_BANDS] = (clean_aud * speech_sig).clamp(0.0, 1.0);
 
         // Ground-truth transient sting ONLY from isolated trigger stem (0 on speech plosives!)
-        tgt_vec[NUM_ERB_BANDS + 1] =
-            (trig_rms_gate * trig_feat.impulse_score.max(trig_feat.pre_impulse_score)).clamp(0.0, 1.0);
+        tgt_vec[NUM_ERB_BANDS + 1] = (trig_rms_gate
+            * trig_feat.impulse_score.max(trig_feat.pre_impulse_score))
+        .clamp(0.0, 1.0);
 
         targets.extend_from_slice(&tgt_vec);
     }

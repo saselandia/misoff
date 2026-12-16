@@ -586,7 +586,10 @@ mod tests {
         for m in 0..HOP_SIZE {
             let sum = erb.analysis_window[256 + m] * erb.synthesis_window[m]
                 + erb.analysis_window[384 + m] * erb.synthesis_window[HOP_SIZE + m];
-            assert!((sum - 1.0).abs() < 1e-6, "Window PR violation at m={m}: {sum}");
+            assert!(
+                (sum - 1.0).abs() < 1e-6,
+                "Window PR violation at m={m}: {sum}"
+            );
         }
 
         // End-to-end streaming reconstruction with exact 256-sample (5.33 ms) latency
@@ -622,7 +625,78 @@ mod tests {
             sig_sq += (orig[f * 2] as f64).powi(2) + (orig[f * 2 + 1] as f64).powi(2);
         }
         let rel_rms = (err_sq / sig_sq).sqrt();
-        assert!(rel_rms < 1e-2, "Expected near-exact asymmetric WOLA reconstruction, got {rel_rms}");
+        assert!(
+            rel_rms < 1e-2,
+            "Expected near-exact asymmetric WOLA reconstruction, got {rel_rms}"
+        );
+    }
+
+    #[test]
+    fn intensive_preserves_percussion_and_recovers_after_music() {
+        let mut engine = MisoffEngine::new(MisoffConfig {
+            channels: 1,
+            profile: TriggerProfileId::EatingAsmr,
+            intensity: 1.0,
+            naturalness_floor: db_to_linear(-22.0),
+            ..MisoffConfig::default()
+        });
+        let mut rng = Rng::new(72);
+        let mut music = gen_music_harmonics(48_000, 3.0);
+        for (i, sample) in music.iter_mut().enumerate() {
+            let t = i as f32 / 48_000.0;
+            let beat = (i % 9600) as f32 / 48_000.0;
+            *sample += 0.18 * (2.0 * PI * 92.0 * t).sin()
+                + 0.18 * rng.next_bipolar() * (-beat / 0.03).exp();
+        }
+        let crunch = gen_chewing_crunch_triggers(48_000, 3.0);
+        let mut processed = music.clone();
+        processed.extend_from_slice(&crunch);
+        processed.resize(processed.len() + SYNTH_LEN, 0.0);
+        engine.process_interleaved(&mut processed);
+        let (song, eating) = processed[SYNTH_LEN..].split_at(music.len());
+        let retained = hf_rms(&song[48_000..]) / hf_rms(&music[48_000..]);
+        assert!(
+            (0.94..1.02).contains(&retained),
+            "Percussion retained: {retained}"
+        );
+        let remaining = hf_rms(&eating[72_000..]) / hf_rms(&crunch[72_000..]);
+        assert!(remaining < 0.75, "Crunch remaining: {remaining}");
+    }
+
+    #[test]
+    fn intensive_chewing_preserves_clean_audio_and_reduces_crunch() {
+        let run = |signal: &[f32], profile| {
+            let mut engine = MisoffEngine::new(MisoffConfig {
+                channels: 1,
+                profile,
+                ..MisoffConfig::default()
+            });
+            let mut out = signal.to_vec();
+            out.resize(signal.len() + SYNTH_LEN, 0.0);
+            engine.process_interleaved(&mut out);
+            let aligned = &out[SYNTH_LEN..];
+            assert!(aligned
+                .iter()
+                .all(|v| v.is_finite() && v.abs() <= db_to_linear(-1.0)));
+            to_dbfs(rms_and_peak(aligned).0)
+        };
+        let intensive = TriggerProfileId::EatingAsmr;
+        for signal in [
+            gen_clean_female_voice(48_000, 1.5),
+            gen_clean_male_voice(48_000, 1.5),
+            gen_female_laughter_high_pitch(48_000, 1.5),
+            gen_music_harmonics(48_000, 1.5),
+        ] {
+            let loss = to_dbfs(rms_and_peak(&signal).0) - run(&signal, intensive);
+            assert!(loss.abs() < 0.5, "Clean signal loss: {loss} dB");
+        }
+        let crunch = gen_chewing_crunch_triggers(48_000, 2.0);
+        let standard = run(&crunch, TriggerProfileId::EatingMouth);
+        let reduced = run(&crunch, intensive);
+        assert!(
+            reduced < standard - 1.0 && reduced > -45.0,
+            "{standard} vs {reduced}"
+        );
     }
 
     #[test]
@@ -661,12 +735,31 @@ mod tests {
 
         for &s in &buf {
             assert!(s.is_finite(), "Non-finite output sample");
-            assert!(s.abs() <= ceil + 1e-3, "Exceeded safety ceiling: {s} > {ceil}");
+            assert!(
+                s.abs() <= ceil + 1e-3,
+                "Exceeded safety ceiling: {s} > {ceil}"
+            );
         }
         let tel = engine.telemetry();
         assert!(tel.true_peak_out_dbfs <= -0.95);
         assert!(tel.est_output_dba >= 30.0);
         assert!(tel.dose_pct_weekly_sensitive >= 0.0);
+    }
+
+    #[test]
+    fn default_engine_matches_embedded_v3() {
+        let config = MisoffConfig {
+            channels: 1,
+            ..MisoffConfig::default()
+        };
+        let mut engine = MisoffEngine::new(config);
+        let mut reference = MisoffEngine::with_neural_bytes(config, crate::EMBEDDED_MODEL_V3, 0.50)
+            .expect("valid embedded V3 weights");
+        let mut samples = gen_chewing_crunch_triggers(48_000, 0.5);
+        let mut expected = samples.clone();
+        engine.process_interleaved(&mut samples);
+        reference.process_interleaved(&mut expected);
+        assert_eq!(samples, expected);
     }
 
     #[test]
@@ -683,6 +776,9 @@ mod tests {
         let mut buf = vec![0.05f32; 512 * 2];
         engine.process_interleaved(&mut buf);
         assert!(buf.iter().all(|s| s.is_finite()));
-        assert_eq!(engine.estimator_name(), "HybridNeuralEstimator(MisoffNetV2)");
+        assert_eq!(
+            engine.estimator_name(),
+            "HybridNeuralEstimator(MisoffNetV2)"
+        );
     }
 }

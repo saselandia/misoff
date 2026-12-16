@@ -132,10 +132,7 @@ pub unsafe extern "C" fn misoff_set_naturalness_floor(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn misoff_set_safety_ceiling_db(
-    handle: *mut MisoffHandle,
-    ceiling_db: f32,
-) {
+pub unsafe extern "C" fn misoff_set_safety_ceiling_db(handle: *mut MisoffHandle, ceiling_db: f32) {
     let Some(h) = (unsafe { handle.as_mut() }) else {
         return;
     };
@@ -149,10 +146,7 @@ pub unsafe extern "C" fn misoff_set_safety_ceiling_db(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn misoff_set_comfort_velvet(
-    handle: *mut MisoffHandle,
-    velvet_level: f32,
-) {
+pub unsafe extern "C" fn misoff_set_comfort_velvet(handle: *mut MisoffHandle, velvet_level: f32) {
     let Some(h) = (unsafe { handle.as_mut() }) else {
         return;
     };

@@ -40,10 +40,11 @@ Principios obligatorios en cualquier cambio futuro:
 - **Plataformas principales**: Windows, Linux y Android.
 - **Plataforma secundaria**: iPhone / iOS.
 - **Visión futura**: modo transparencia en tiempo real en auriculares estilo AirPods (captar el mundo exterior por micrófono y devolverlo al instante de forma segura y aliviada por los altavoces del auricular).
-- **Motor híbrido activo (`DSP + MisoffNetV2`)**:
-  - **Modelo neuronal causal ya entrenado y embebido por defecto**: `crates/misoff-core/models/misoff_default_v2.misoffnet` (`42 914` parámetros = **`171 664` bytes / `167.6 KB`**, cabecera `MISOFFN2`, embebido vía `include_bytes!` en `crates/misoff-core/src/lib.rs`, activo por defecto en `MisoffEngine::new` con `DEFAULT_NEURAL_BLEND = 0.50`; existe `MisoffEngine::new_dsp_only` para modo DSP puro).
+- **Motor híbrido activo (`DSP + MisoffNetV3`)**:
+  - **Modelo neuronal causal ya entrenado y embebido por defecto**: `crates/misoff-core/models/misoff_default_v3.misoffnet` (`42 914` parámetros = **`171 664` bytes / `167.6 KB`**, cabecera `MISOFFN2`, embebido vía `include_bytes!` en `crates/misoff-core/src/lib.rs`, activo por defecto en `MisoffEngine::new` con `DEFAULT_NEURAL_BLEND = 0.50`; existe `MisoffEngine::new_dsp_only` para modo DSP puro).
   - **Arquitectura de `MisoffNetV2`**: entrada causal de `44` características (idénticas bit a bit entre entrenamiento e inferencia mediante `NeuralFeatureNormalizer` en `crates/misoff-core/src/dataset.rs`) $\rightarrow$ `Linear(44→64) + LayerNorm + SiLU` $\rightarrow$ `CausalConv1D(64→64, k=3)` $\rightarrow$ `2×GroupedGRU(64, groups=2)` con *channel shuffle* $\rightarrow$ `34` salidas (`32` triggers ERB + `speech_shield` + `transient_sting`). Inferencia en Rust puro `#![forbid(unsafe_code)]`, `0` asignaciones heap, **`0 MB` VRAM**, **`0.00 ms` latencia extra**, **`~1.00%` de 1 núcleo CPU** (`RTF = 0.0100`).
-  - **Cómo se entrenó (`training/train_misoffnet_v2.py`)**:
+  - **Pesos V3**: `student_0_epoch_11`, destilados y ajustados con [long_v3.py](training/long_v3.py) y [finetune_v3.py](training/finetune_v3.py). Conservan la arquitectura causal V2 y el formato `MISOFFN2`. Ver [resultados y referencia V2](training/README.md).
+  - **Entrenamiento histórico de V2 (`training/train_misoffnet_v2.py`)**:
     - **100% silencioso (cero reproducción de audio)**, ejecutado en GPU local (**RTX 4070 Ti SUPER**) en `22.7 s` (`40` épocas `AdamW` + `CosineAnnealingLR`, tope duro de VRAM al `35%`, **pico real medido: `340.1 MB` VRAM**, `nice -n 15`, `4` hilos CPU).
     - **Bancos de audio reales descargados en `training/data/` (ignorado en Git)**:
       - Detonantes (`493` clips reales): **FOAMS** oficial (`133` clips clínicos de misofonía, Zenodo `8170225` y `8170180`) + **ESC-50** (`360` clips: `drinking_sipping`, `breathing`, `coughing`, `snoring`, `sneezing`, `keyboard_typing`, `mouse_click`, `footsteps`, `clock_tick` vía `ashraq/esc50`).
@@ -75,7 +76,7 @@ misoff/
 ├── scripts/
 │   └── prepare_safe_clip.sh          # Recorte seguro + informe JSON vía CLI
 └── crates/
-    ├── misoff-core/                  # Motor DSP + models/misoff_default_v2.misoffnet (168 KB)
+    ├── misoff-core/                  # Motor DSP + models/misoff_default_v3.misoffnet (168 KB)
     ├── misoff-ffi/                   # C-ABI portable (include/misoff.h -> .so/.a)
     ├── misoff-audio/                 # PipeWire/Pulse (Linux), cpal (Windows/macOS), presets JSON, WAV+ffmpeg
     ├── misoff-cli/                   # Binario `misoff` (`bench`, `devices`, `live`, `process`, `extract-features`)

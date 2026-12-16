@@ -28,8 +28,12 @@ pub fn default_presets_path() -> Option<PathBuf> {
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
             Some(PathBuf::from(xdg).join("misoff").join("presets.json"))
         } else {
-            std::env::var_os("HOME")
-                .map(|h| PathBuf::from(h).join(".config").join("misoff").join("presets.json"))
+            std::env::var_os("HOME").map(|h| {
+                PathBuf::from(h)
+                    .join(".config")
+                    .join("misoff")
+                    .join("presets.json")
+            })
         }
     }
 }
