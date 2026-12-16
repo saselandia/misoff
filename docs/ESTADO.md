@@ -3,6 +3,29 @@
 > Nota de relevo para cualquier asistente que continúe el trabajo. Léela después de [AGENTS.md](../AGENTS.md).
 > Última actualización: 2026-12-16.
 
+## Resumen: ¿por dónde íbamos?
+
+**Terminado**
+- Documentación y CI.
+- Selector de motor en la GUI. El motor de detección y la mezcla neuronal están en «Avanzado».
+- Pruebas de seguridad: ganancia ≤ 0 dB, cero asignaciones, todos los perfiles.
+- Arreglo del limitador True-Peak 8× (PR 4).
+- Perfil unificado «Masticación, saliva y respiración», con preajuste de 100 %, −22 dB y mezcla neuronal al 75 %.
+- Detector de chasquidos secos en pausas, limitador de chasquidos desde 1 kHz y des-crepitador.
+- Arreglo del audio taponado al reanudar tras una pausa (PR 6).
+- MisoffNetV4 entrenado. No mejora a V3, así que V3 se queda (apartado 3).
+- Limpieza de datos de entrenamiento: quedan unos 16 GB.
+
+**En curso** (en otras sesiones)
+- Limpieza del sink de audio que queda huérfano si la app se cierra de golpe.
+- Comprobación general de regresiones de sonido taponado.
+
+**Pendiente**
+1. Dejar actuar el alivio en los 2–5 ms de cada clic aunque haya voz o música, y después volver a entrenar V4 (apartado 3). Es lo que más pesa en la queja del cocinero.
+2. Suavizar el habla húmeda o exagerada y las oclusivas, de cualquier consonante, sin tocar el habla normal.
+3. Mover datos y compilación al SSD.
+4. Limpiar `target/debug` (~3 GB).
+
 ## 1. Qué hay en `main`
 
 - **Perfil único «Masticación, saliva y respiración»** (`TriggerProfileId::EatingAsmr`, ID 6, por defecto en la GUI). Sustituye a «Boca y masticación» y a «Respiración y sorbos», que quedan ocultos como perfiles heredados (`TriggerProfileId::EVERY` los incluye para las pruebas; `current()` traduce presets antiguos).
