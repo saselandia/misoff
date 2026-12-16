@@ -55,7 +55,7 @@ fn suppressor_bin_gains_stay_within_unity_and_never_mute() {
     let mut rng = Rng::new(0xC0FFEE);
     let mut checked = 0usize;
 
-    for &profile_id in &TriggerProfileId::ALL {
+    for &profile_id in &TriggerProfileId::EVERY {
         let profile = TriggerProfile::for_id(profile_id, &erb.band_centers_hz);
         for &intensity in &[0.0f32, 0.35, 0.78, 1.0] {
             for &floor in &[0.05f32, 0.14, 0.5] {
@@ -110,7 +110,7 @@ fn suppressor_bin_gains_stay_within_unity_and_never_mute() {
             }
         }
     }
-    assert_eq!(checked, 6 * 4 * 3 * 2 * 200);
+    assert_eq!(checked, TriggerProfileId::EVERY.len() * 4 * 3 * 2 * 200);
 }
 
 #[test]
@@ -177,7 +177,7 @@ fn engine_never_amplifies_any_frequency_in_any_profile() {
         80.0, 250.0, 440.0, 1_000.0, 2_500.0, 4_000.0, 6_000.0, 9_000.0, 12_000.0, 16_000.0,
     ];
 
-    for &profile in &TriggerProfileId::ALL {
+    for &profile in &TriggerProfileId::EVERY {
         for &(intensity, bypass) in &[(1.0f32, false), (0.78, false), (0.0, false), (1.0, true)] {
             let cfg = MisoffConfig {
                 profile,
@@ -220,7 +220,7 @@ fn engine_never_amplifies_broadband_triggers_noise_or_mixtures() {
         .collect();
     let mix: Vec<f32> = (0..frames).map(|i| voice_like[i] + clicks[i]).collect();
 
-    for &profile in &TriggerProfileId::ALL {
+    for &profile in &TriggerProfileId::EVERY {
         for &anti_feedback in &[false, true] {
             let cfg = MisoffConfig {
                 profile,
@@ -307,7 +307,10 @@ fn legal_signals(ceiling_db: f64) -> Vec<(&'static str, Vec<f32>)> {
         ("11 kHz sine", sine(11_000.0, 1.0, frames, 0.1)),
         ("16 kHz sine", sine(16_000.0, 1.0, frames, 0.2)),
         ("white noise", white_noise(1.0, frames, 3)),
-        ("noise <= 20 kHz", band_limit_20k(&white_noise(1.0, frames, 6))),
+        (
+            "noise <= 20 kHz",
+            band_limit_20k(&white_noise(1.0, frames, 6)),
+        ),
         ("click train", click_train(1.0, frames, 4)),
     ];
     raw.into_iter()
@@ -372,7 +375,7 @@ fn safety_chain_never_lets_a_sample_past_the_ceiling() {
 
 #[test]
 fn engine_never_lets_a_sample_past_the_ceiling_in_any_profile() {
-    for &profile in &TriggerProfileId::ALL {
+    for &profile in &TriggerProfileId::EVERY {
         for &ceiling_db in &[-1.0f32, -0.3, -6.0] {
             let cfg = MisoffConfig {
                 profile,
@@ -454,10 +457,13 @@ fn true_peak_holds_ceiling_on_overdriven_input() {
             );
         }
     }
-    let engine_cases = TriggerProfileId::ALL
+    let engine_cases = TriggerProfileId::EVERY
         .iter()
         .map(|&p| (p, -1.0f32))
-        .chain([(TriggerProfileId::Balanced, -6.0), (TriggerProfileId::Balanced, -12.0)]);
+        .chain([
+            (TriggerProfileId::Balanced, -6.0),
+            (TriggerProfileId::Balanced, -12.0),
+        ]);
     for (profile, ceiling_db) in engine_cases {
         {
             let cfg = MisoffConfig {

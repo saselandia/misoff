@@ -10,7 +10,8 @@ pub enum TriggerProfileId {
     /// Wet mouth sounds, lip smacks, chewing, cutlery, and snack crunches.
     #[default]
     EatingMouth = 0,
-    /// Audible breathing, sniffing, throat clearing, and slurping airflow.
+    /// Audible breathing, sniffing, throat clearing, and slurping airflow. Superseded by
+    /// `EatingAsmr`, which now softens breathing and sipping as well.
     BreathingSniff = 1,
     /// Mouse clicks, mechanical keyboards, pen clicks, cutlery, and sharp tapping.
     ClicksTapping = 2,
@@ -21,6 +22,8 @@ pub enum TriggerProfileId {
     VoiceCloseMic = 4,
     /// Structural low-frequency impacts (footsteps, muffled bass thumping 25 - 145 Hz).
     SubBassImpact = 5,
+    /// Sustained close-mic chewing with adaptive midrange relief.
+    EatingAsmr = 6,
 }
 
 impl TriggerProfileId {
@@ -32,6 +35,7 @@ impl TriggerProfileId {
             3 => Self::Balanced,
             4 => Self::VoiceCloseMic,
             5 => Self::SubBassImpact,
+            6 => Self::EatingAsmr,
             _ => Self::Balanced,
         }
     }
@@ -39,6 +43,7 @@ impl TriggerProfileId {
     pub fn from_name(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "eating" | "eating_mouth" | "mouth" | "boca" | "comida" => Some(Self::EatingMouth),
+            "asmr" | "eating-asmr" | "eating_asmr" => Some(Self::EatingAsmr),
             "breathing" | "breathing_sniff" | "sniff" | "respiracion" => Some(Self::BreathingSniff),
             "clicks" | "clicks_tapping" | "tapping" | "clics" => Some(Self::ClicksTapping),
             "balanced" | "universal" | "equilibrado" => Some(Self::Balanced),
@@ -52,9 +57,36 @@ impl TriggerProfileId {
         }
     }
 
+    /// Settings this profile is tuned for: `(intensity, naturalness floor in dB, velvet level)`.
+    /// The safety ceiling is never part of a preset.
+    pub fn recommended_settings(self) -> Option<(f32, f32, f32)> {
+        match self {
+            Self::EatingAsmr => Some((1.0, -22.0, 0.0)),
+            _ => None,
+        }
+    }
+
+    /// Neural blend the profile was tuned with. The ASMR profile gains relief on chewing,
+    /// breathing and sipping at 75 % with no audible voice cost in listening tests.
+    pub fn recommended_blend(self) -> f32 {
+        match self {
+            Self::EatingAsmr => 0.75,
+            _ => crate::DEFAULT_NEURAL_BLEND,
+        }
+    }
+
+    /// Maps superseded profiles to the one that replaces them in the UI.
+    pub fn current(self) -> Self {
+        match self {
+            Self::EatingMouth | Self::BreathingSniff => Self::EatingAsmr,
+            other => other,
+        }
+    }
+
     pub fn label_es(self) -> &'static str {
         match self {
             Self::EatingMouth => "Boca y Masticación",
+            Self::EatingAsmr => "Masticación, saliva y respiración",
             Self::BreathingSniff => "Respiración y Sorbos",
             Self::ClicksTapping => "Clics y Tecleo",
             Self::Balanced => "Universal Equilibrado",
@@ -67,6 +99,9 @@ impl TriggerProfileId {
         match self {
             Self::EatingMouth => {
                 "Suaviza chasquidos húmedos, labios, masticación y crujidos manteniendo voces y risas."
+            }
+            Self::EatingAsmr => {
+                "Masticación, chasquidos de saliva, sorbos y respiración audible, también en ASMR. Se retira sola ante voz o música."
             }
             Self::BreathingSniff => {
                 "Atenúa turbulencia nasal, sorbos, respiración audible y carraspeo sin apagar el habla."
@@ -86,15 +121,31 @@ impl TriggerProfileId {
         }
     }
 
-    pub const ALL: [Self; 6] = [
+    /// Every profile, including the superseded ones still reachable through the CLI,
+    /// stored presets and the C ABI. Safety tests iterate over this list.
+    pub const EVERY: [Self; 7] = [
         Self::EatingMouth,
-        Self::VoiceCloseMic,
         Self::BreathingSniff,
+        Self::ClicksTapping,
+        Self::Balanced,
+        Self::VoiceCloseMic,
+        Self::SubBassImpact,
+        Self::EatingAsmr,
+    ];
+
+    /// Profiles offered in the UI. `EatingMouth` and `BreathingSniff` are superseded by
+    /// `EatingAsmr` and kept only so stored presets, the CLI and the C ABI (IDs 0 and 1)
+    /// keep working.
+    pub const ALL: [Self; 5] = [
+        Self::EatingAsmr,
+        Self::VoiceCloseMic,
         Self::ClicksTapping,
         Self::SubBassImpact,
         Self::Balanced,
     ];
 }
+
+const AIRFLOW_W: f32 = 0.30;
 
 /// Feature weighting and ERB sensitivity curve for a given trigger profile.
 #[derive(Debug, Clone)]
@@ -150,6 +201,24 @@ impl TriggerProfile {
             };
 
             band_sensitivity[b] = match id {
+                TriggerProfileId::EatingAsmr => {
+                    // Chewing + saliva curve, widened to the 600 Hz - 5.5 kHz breathing/sipping
+                    // turbulence region. Below 600 Hz stays close to the chewing curve so voice
+                    // fundamentals and the first formant are left alone.
+                    if fc < 300.0 {
+                        0.06
+                    } else if fc < 600.0 {
+                        0.30
+                    } else if fc < 900.0 {
+                        0.62
+                    } else if fc < 1800.0 {
+                        1.02
+                    } else if fc < 10_500.0 {
+                        1.28
+                    } else {
+                        0.95
+                    }
+                }
                 TriggerProfileId::EatingMouth => {
                     if fc < 300.0 {
                         0.06
@@ -225,6 +294,22 @@ impl TriggerProfile {
         }
 
         match id {
+            TriggerProfileId::EatingAsmr => Self {
+                id,
+                impulse_weight: 0.34,
+                hf_flux_weight: 0.20,
+                wet_flatness_weight: 0.16,
+                roughness_weight: 0.20,
+                burst_density_weight: 0.12,
+                airflow_weight: AIRFLOW_W,
+                sub_bass_weight: 0.0,
+                band_sensitivity,
+                band_min_floor,
+                attack_ms: 1.8,
+                release_ms: 64.0,
+                hold_ms: 14.0,
+                vocal_protection: 0.88,
+            },
             TriggerProfileId::EatingMouth => Self {
                 id,
                 impulse_weight: 0.36,

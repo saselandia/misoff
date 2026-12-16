@@ -49,8 +49,12 @@ extern "C" {
     ) -> *mut pa_simple;
 
     fn pa_simple_free(s: *mut pa_simple);
-    fn pa_simple_read(s: *mut pa_simple, data: *mut c_void, bytes: usize, error: *mut c_int)
-        -> c_int;
+    fn pa_simple_read(
+        s: *mut pa_simple,
+        data: *mut c_void,
+        bytes: usize,
+        error: *mut c_int,
+    ) -> c_int;
     fn pa_simple_write(
         s: *mut pa_simple,
         data: *const c_void,

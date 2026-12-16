@@ -30,6 +30,7 @@ enum ModeArg {
 #[derive(Copy, Clone, PartialEq, Eq, ValueEnum)]
 enum ProfileArg {
     Eating,
+    Asmr,
     VoiceCloseMic,
     Breathing,
     Clicks,
@@ -40,6 +41,7 @@ enum ProfileArg {
 impl From<ProfileArg> for TriggerProfileId {
     fn from(value: ProfileArg) -> Self {
         match value {
+            ProfileArg::Asmr => TriggerProfileId::EatingAsmr,
             ProfileArg::Eating => TriggerProfileId::EatingMouth,
             ProfileArg::VoiceCloseMic => TriggerProfileId::VoiceCloseMic,
             ProfileArg::Breathing => TriggerProfileId::BreathingSniff,
@@ -57,7 +59,7 @@ enum Commands {
         /// Muestra la salida completa en JSON
         #[arg(long)]
         json: bool,
-        /// Archivo opcional de pesos neuronales MisoffNetV2 (.misoffnet)
+        /// Archivo opcional de pesos neuronales MISOFFN2 (.misoffnet)
         #[arg(long)]
         model: Option<PathBuf>,
         /// Factor de mezcla neuronal [0.0..1.0]
@@ -115,7 +117,7 @@ enum Commands {
         start: Option<f64>,
         #[arg(long)]
         duration: Option<f64>,
-        /// Archivo opcional de pesos neuronales MisoffNetV2 (.misoffnet)
+        /// Archivo opcional de pesos neuronales MISOFFN2 (.misoffnet)
         #[arg(long)]
         model: Option<PathBuf>,
         /// Factor de mezcla neuronal [0.0..1.0]
@@ -149,7 +151,9 @@ fn main() -> ExitCode {
             velvet,
             input,
             output,
-        } => cmd_live(mode, profile, intensity, floor, ceiling, velvet, input, output),
+        } => cmd_live(
+            mode, profile, intensity, floor, ceiling, velvet, input, output,
+        ),
         Commands::Process {
             input,
             output,
@@ -245,11 +249,7 @@ fn cmd_bench(json: bool, model_path: Option<PathBuf>, model_blend: f32) -> ExitC
     }
 }
 
-fn cmd_extract_features(
-    stems_bin: PathBuf,
-    out_dir: PathBuf,
-    samples_per_seq: usize,
-) -> ExitCode {
+fn cmd_extract_features(stems_bin: PathBuf, out_dir: PathBuf, samples_per_seq: usize) -> ExitCode {
     use std::io::{BufReader, BufWriter, Read, Write};
 
     if samples_per_seq == 0 || samples_per_seq % 128 != 0 {
@@ -327,7 +327,10 @@ fn cmd_extract_features(
 
     let _ = in_writer.flush();
     let _ = tgt_writer.flush();
-    println!("Extracted {seq_count} sequences x {hops_per_seq} hops -> {}", out_dir.display());
+    println!(
+        "Extracted {seq_count} sequences x {hops_per_seq} hops -> {}",
+        out_dir.display()
+    );
     ExitCode::SUCCESS
 }
 
@@ -514,7 +517,10 @@ fn cmd_process(
                 "Alivio medio / máximo:   {:.2} dB / {:.2} dB",
                 rep.avg_trigger_attenuation_db, rep.max_trigger_attenuation_db
             );
-            println!("Voz/armonía protegida:   {:.1}% de frames", rep.speech_frames_pct);
+            println!(
+                "Voz/armonía protegida:   {:.1}% de frames",
+                rep.speech_frames_pct
+            );
             println!(
                 "Pico / True-Peak 8x:     {:.2} / {:.2} dBFS (limitador {}, anti-shock {})",
                 rep.peak_output_dbfs,
@@ -532,7 +538,10 @@ fn cmd_process(
                 match serde_json::to_string_pretty(&rep) {
                     Ok(json) => {
                         if let Err(e) = std::fs::write(&rp, json) {
-                            eprintln!("No se pudo guardar el informe JSON en {}: {e}", rp.display());
+                            eprintln!(
+                                "No se pudo guardar el informe JSON en {}: {e}",
+                                rp.display()
+                            );
                             return ExitCode::FAILURE;
                         }
                         println!("Informe JSON guardado en {}", rp.display());

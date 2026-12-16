@@ -172,7 +172,11 @@ pub fn band_limit_20k(x: &[f32]) -> Vec<f32> {
     let h: Vec<f64> = (-HALF..=HALF)
         .map(|k| {
             let t = k as f64;
-            let sinc = if k == 0 { 2.0 * fc } else { (2.0 * PI * fc * t).sin() / (PI * t) };
+            let sinc = if k == 0 {
+                2.0 * fc
+            } else {
+                (2.0 * PI * fc * t).sin() / (PI * t)
+            };
             let r = t / (HALF as f64 + 1.0);
             sinc * bessel_i0(beta * (1.0 - r * r).sqrt()) / i0_beta
         })

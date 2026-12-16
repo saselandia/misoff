@@ -21,7 +21,7 @@ use estimator::{PsychoacousticEstimator, TriggerEstimator};
 use features::{FeatureExtractor, FrameFeatures};
 use profile::{MisoffConfig, TriggerProfile};
 use safety::{HearingSafetyChain, TP_PREVIEW};
-use suppressor::SelectiveSuppressor;
+use suppressor::{MusicContext, SelectiveSuppressor};
 
 pub use estimator::{HybridNeuralEstimator, MisoffNetV2};
 pub use profile::TriggerProfileId;
@@ -33,7 +33,11 @@ pub use synth_bench::{
 /// Embedded GPU-trained causal `MisoffNetV2` weights (~168 KB, zero VRAM at runtime),
 /// trained on FOAMS, ESC-50, Zeroth-Korean, and LibriSpeech mixtures.
 pub const EMBEDDED_MODEL_V2: &[u8] = include_bytes!("../models/misoff_default_v2.misoffnet");
+/// Distilled V3 weights for the same causal MISOFFN2 architecture.
+pub const EMBEDDED_MODEL_V3: &[u8] = include_bytes!("../models/misoff_default_v3.misoffnet");
 pub const DEFAULT_NEURAL_BLEND: f32 = 0.50;
+/// High-over-low band tilt (dB) above which an impulse is treated as a voiceless mouth click.
+const DRY_CLICK_TILT_DB: f32 = 12.0;
 
 /// Which trigger estimator backs a `MisoffEngine`.
 ///
@@ -41,7 +45,7 @@ pub const DEFAULT_NEURAL_BLEND: f32 = 0.50;
 /// with alternative `.misoffnet` weights, and the pure psychoacoustic DSP path.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineMode {
-    /// DSP + `MisoffNetV2`. `model_bytes = None` uses the embedded default weights.
+    /// DSP + neural estimator. `model_bytes = None` uses the embedded MisoffNetV3 weights.
     Hybrid {
         model_bytes: Option<Arc<[u8]>>,
         blend_alpha: f32,
@@ -110,6 +114,7 @@ pub struct MisoffEngine {
     features: FrameFeatures,
     estimator: Box<dyn TriggerEstimator>,
     suppressor: SelectiveSuppressor,
+    music: MusicContext,
     safety: HearingSafetyChain,
     fft_fwd: Arc<dyn Fft<f32>>,
     fft_inv: Arc<dyn Fft<f32>>,
@@ -138,9 +143,9 @@ pub struct MisoffEngine {
 
 impl MisoffEngine {
     /// Creates the default hybrid engine combining causal psychoacoustic DSP with the
-    /// embedded `MisoffNetV2` micro-neural model (`~168 KB`, `0 MB` VRAM, `< 1%` of 1 CPU core).
+    /// embedded MisoffNetV3 weights (168 KiB, CPU inference).
     pub fn new(config: MisoffConfig) -> Self {
-        Self::with_neural_bytes(config, EMBEDDED_MODEL_V2, DEFAULT_NEURAL_BLEND)
+        Self::with_neural_bytes(config, EMBEDDED_MODEL_V3, DEFAULT_NEURAL_BLEND)
             .unwrap_or_else(|| Self::new_dsp_only(config))
     }
 
@@ -164,7 +169,7 @@ impl MisoffEngine {
                 model_bytes: None,
                 blend_alpha,
             } => Some(
-                Self::with_neural_bytes(config, EMBEDDED_MODEL_V2, *blend_alpha)
+                Self::with_neural_bytes(config, EMBEDDED_MODEL_V3, *blend_alpha)
                     .unwrap_or_else(|| Self::new_dsp_only(config)),
             ),
         }
@@ -207,6 +212,7 @@ impl MisoffEngine {
             features: FrameFeatures::default(),
             estimator,
             suppressor,
+            music: MusicContext::default(),
             safety,
             fft_fwd,
             fft_inv,
@@ -249,6 +255,7 @@ impl MisoffEngine {
         cfg.sample_rate = self.config.sample_rate;
         cfg.channels = self.config.channels;
         if cfg.profile != self.config.profile {
+            self.music = MusicContext::default();
             self.profile = TriggerProfile::for_id(cfg.profile, &self.erb.band_centers_hz);
         }
         self.safety.set_ceiling_db(cfg.safety_ceiling_db);
@@ -277,6 +284,7 @@ impl MisoffEngine {
         self.features_extractor.reset();
         self.estimator.reset();
         self.suppressor.reset();
+        self.music = MusicContext::default();
         self.safety.reset();
         self.in_ring_l.fill(0.0);
         self.in_ring_r.fill(0.0);
@@ -379,13 +387,59 @@ impl MisoffEngine {
             &mut transient_sting,
         );
 
+        // Apply the same music protection to the spectral and transient paths.
+        let mut relief = self.config;
+        let mut music_protection = 0.0;
+        if relief.profile == TriggerProfileId::EatingAsmr {
+            let protection = self.music.update(
+                &self.mag_sq,
+                self.features.airflow_score,
+                self.estimator.neural_voice(),
+                &self.erb,
+            );
+            music_protection = protection;
+            relief.intensity *= 1.0 - 0.99 * protection;
+            relief.comfort_velvet_level *= 1.0 - protection;
+        }
+
         // 4. Selective stereo-linked ERB + tonal/transient bin gains + howling safety guard
+        // Mouth clicks in a pause: impulsive energy above 1.5 kHz with almost nothing below
+        // 900 Hz. Speech keeps its voiced band; sustained /s/ is not impulsive.
+        let (mut low, mut high) = (0.0f32, 0.0f32);
+        for (&e, &hz) in self
+            .features
+            .band_energy
+            .iter()
+            .zip(&self.erb.band_centers_hz)
+        {
+            if hz < 900.0 {
+                low += e;
+            } else if (1500.0..12_000.0).contains(&hz) {
+                high += e;
+            }
+        }
+        let tilt_db = 10.0 * ((high + 1e-12) / (low + 1e-12)).log10();
+        let voiceless = ((tilt_db - DRY_CLICK_TILT_DB) / 10.0).clamp(0.0, 1.0);
+        let impulsive = (self
+            .features
+            .impulse_score
+            .max(self.features.pre_impulse_score)
+            / 0.4)
+            .clamp(0.0, 1.0);
+        self.suppressor.update_speech_presence(
+            self.features.voicing,
+            self.features.speech_context,
+            self.features.pitch_norm,
+            self.estimator.neural_voice(),
+            music_protection,
+            voiceless * impulsive,
+        );
         let gains_ref = self.suppressor.compute_bin_gains(
             &self.band_triggers,
             &self.features.bin_tonality,
             &self.features.bin_transient_ratio,
             speech_protect,
-            &self.config,
+            &relief,
             &self.profile,
             &self.erb,
         );
@@ -400,7 +454,7 @@ impl MisoffEngine {
 
         // Estimate band gains for H.870 A-weighted dose tracking
         for b in 0..NUM_ERB_BANDS {
-            self.band_gains_est[b] = (1.0 - self.band_triggers[b] * self.config.intensity * 0.85)
+            self.band_gains_est[b] = (1.0 - self.band_triggers[b] * relief.intensity * 0.85)
                 .clamp(self.config.naturalness_floor, 1.0);
         }
         self.safety
@@ -449,6 +503,7 @@ impl MisoffEngine {
         }
 
         // 6. Free 2.67 ms pre-detected HF transient softening + optional Adaptive Velvet Comfort
+        self.suppressor.click_intensity = self.config.intensity;
         self.suppressor.soften_hf_transients_hop(
             ch,
             &mut self.out_hop_l,
@@ -457,7 +512,7 @@ impl MisoffEngine {
             self.features.pre_impulse_score,
             transient_sting,
             speech_protect,
-            &self.config,
+            &relief,
         );
 
         // 7. Medical-grade Hearing Safety Chain (DC, Anti-Shock TTTS, 8x True-Peak ceiling).

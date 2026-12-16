@@ -383,11 +383,12 @@ impl FeatureExtractor {
         let hf_gate = ((hf_rms - 5e-4) / 2.5e-3).clamp(0.0, 1.0);
         let jump_score = ((max_sub_rms / (self.hf_bg_rms + 1e-4) - 1.65) / 3.4).clamp(0.0, 1.0);
         let crest_score = ((hf_abs_peak / (hf_rms + 1e-5) - 2.5) / 3.1).clamp(0.0, 1.0);
-        out.impulse_score =
-            hf_gate * (0.55 * jump_score + 0.30 * crest_score + 0.15 * vertical_coherence).clamp(0.0, 1.0);
+        out.impulse_score = hf_gate
+            * (0.55 * jump_score + 0.30 * crest_score + 0.15 * vertical_coherence).clamp(0.0, 1.0);
 
         let pre_gate = ((pre_rms - 4e-4) / 2.2e-3).clamp(0.0, 1.0);
-        let pre_jump = ((pre_max_sub_rms / (self.pre_hf_bg_rms + 1e-4) - 1.55) / 3.0).clamp(0.0, 1.0);
+        let pre_jump =
+            ((pre_max_sub_rms / (self.pre_hf_bg_rms + 1e-4) - 1.55) / 3.0).clamp(0.0, 1.0);
         let pre_crest = ((pre_abs_peak / (pre_rms + 1e-5) - 2.4) / 3.0).clamp(0.0, 1.0);
         out.pre_impulse_score = pre_gate * (0.60 * pre_jump + 0.40 * pre_crest).clamp(0.0, 1.0);
 
@@ -411,7 +412,8 @@ impl FeatureExtractor {
         out.hf_flux = hf_gate * ((flux_pos / (mag_sum + 1e-4) - 0.12) / 0.44).clamp(0.0, 1.0);
 
         // 6. Extended Pitch / Voicing (70 - 800 Hz) + Harmonic Comb Score
-        let (ac_voicing, est_pitch_hz) = self.compute_voicing_70_800(out.frame_rms, &out.band_energy);
+        let (ac_voicing, est_pitch_hz) =
+            self.compute_voicing_70_800(out.frame_rms, &out.band_energy);
         let harmonic_comb = self.compute_harmonic_comb(est_pitch_hz, mag_sq, sr);
         let mean_tonal = if tonal_bins > 0 {
             (tonal_sum / tonal_bins as f32).clamp(0.0, 1.0)
@@ -464,11 +466,12 @@ impl FeatureExtractor {
         };
         let low_hf_ratio = e_1200_4200 / (e_1200_4200 + e_4200_9500 + 1e-9);
         // Protect pure speech /s/ (concentrated >4.2 kHz with low crest during speech context)
-        let sibilant_guard = if out.speech_context > 0.35 && low_hf_ratio < 0.28 && out.impulse_score < 0.35 {
-            0.30
-        } else {
-            1.0
-        };
+        let sibilant_guard =
+            if out.speech_context > 0.35 && low_hf_ratio < 0.28 && out.impulse_score < 0.35 {
+                0.30
+            } else {
+                1.0
+            };
         out.wet_flatness = hf_gate * sibilant_guard * ((flatness - 0.14) / 0.44).clamp(0.0, 1.0);
 
         // 8. F5: Temporal burst density of unvoiced impulsive frames
@@ -615,7 +618,10 @@ impl FeatureExtractor {
         let est_pitch_hz = dec_sr / best_lag.max(1) as f32;
         let raw_v = ((best_corr - 0.40) / 0.46).clamp(0.0, 1.0);
         let low_boost = ((low_ratio - 0.10) / 0.24).clamp(0.0, 1.0);
-        ((raw_v * (0.45 + 0.55 * low_boost)).clamp(0.0, 1.0), est_pitch_hz)
+        (
+            (raw_v * (0.45 + 0.55 * low_boost)).clamp(0.0, 1.0),
+            est_pitch_hz,
+        )
     }
 
     /// Evaluates harmonic comb energy at integer multiples `n * f0` (`n = 1..6`) vs inter-harmonic valleys
@@ -633,7 +639,9 @@ impl FeatureExtractor {
             if k >= NUM_BINS - 1 {
                 break;
             }
-            harm_e += mag_sq[k].max(mag_sq[k.saturating_sub(1)]).max(mag_sq[(k + 1).min(NUM_BINS - 1)]);
+            harm_e += mag_sq[k]
+                .max(mag_sq[k.saturating_sub(1)])
+                .max(mag_sq[(k + 1).min(NUM_BINS - 1)]);
 
             let fv = f0_hz * (n as f32 + 0.5);
             let kv = (fv / bin_hz).round() as usize;

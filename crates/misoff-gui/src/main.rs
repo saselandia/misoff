@@ -10,13 +10,12 @@ use misoff_audio::{
 use misoff_core::profile::MisoffConfig;
 use misoff_core::{
     run_benchmark_suite_with_mode, BenchmarkReport, EngineMode, MisoffNetV2, TriggerProfileId,
-    DEFAULT_NEURAL_BLEND,
 };
 
 /// Which trigger estimator the user picked for live, offline and benchmark processing.
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum EngineChoice {
-    /// DSP + embedded `MisoffNetV2` weights (default).
+    /// DSP + embedded `MisoffNetV3` weights (default).
     HybridEmbedded,
     /// DSP + alternative `.misoffnet` weights loaded from disk.
     HybridCustom,
@@ -99,9 +98,9 @@ impl MisoffGuiApp {
         Self {
             tab: Tab::Live,
             mode: LiveMode::SystemAudio,
-            profile: TriggerProfileId::EatingMouth,
-            intensity: 0.78,
-            floor_db: -17.0,
+            profile: TriggerProfileId::EatingAsmr,
+            intensity: 1.0,
+            floor_db: -22.0,
             ceiling_db: -1.0,
             comfort_velvet: 0.0,
             anti_feedback: false,
@@ -112,7 +111,7 @@ impl MisoffGuiApp {
             session: None,
             live_status_err: None,
             engine_choice: EngineChoice::HybridEmbedded,
-            neural_blend: DEFAULT_NEURAL_BLEND,
+            neural_blend: TriggerProfileId::EatingAsmr.recommended_blend(),
             custom_model: None,
             engine_msg: None,
             preset_store,
@@ -157,7 +156,7 @@ impl MisoffGuiApp {
                 self.neural_blend * 100.0
             ),
             _ => format!(
-                "Híbrido • MisoffNetV2 embebido ({:.0}% neuronal)",
+                "Híbrido • MisoffNetV3 embebido ({:.0}% neuronal)",
                 self.neural_blend * 100.0
             ),
         }
@@ -165,7 +164,7 @@ impl MisoffGuiApp {
 
     fn pick_custom_model(&mut self) {
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("Pesos MisoffNetV2", &["misoffnet"])
+            .add_filter("Pesos MISOFFN2 (.misoffnet)", &["misoffnet"])
             .pick_file()
         else {
             return;
@@ -184,7 +183,7 @@ impl MisoffGuiApp {
                 self.engine_msg = Some((
                     true,
                     format!(
-                        "«{}» no es un modelo MisoffNetV2 válido (cabecera MISOFFN2 o tamaño incorrecto). Se mantiene el motor actual.",
+                        "«{}» no es un modelo MISOFFN2 válido (cabecera MISOFFN2 o tamaño incorrecto). Se mantiene el motor actual.",
                         path.display()
                     ),
                 ));
@@ -232,7 +231,7 @@ impl MisoffGuiApp {
 
     fn apply_config(&mut self, cfg: MisoffConfig) {
         let c = cfg.sanitized();
-        self.profile = c.profile;
+        self.profile = c.profile.current();
         self.intensity = c.intensity;
         self.floor_db = (20.0 * c.naturalness_floor.log10()).clamp(-24.0, -8.0);
         self.ceiling_db = c.safety_ceiling_db;
@@ -437,7 +436,19 @@ impl MisoffGuiApp {
         });
 
         ui.add_space(8.0);
-        self.ui_engine_group(ui);
+        egui::CollapsingHeader::new("Avanzado")
+            .id_salt("advanced_engine")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Ajustes técnicos para comparar modelos. Los valores recomendados ya vienen aplicados.",
+                    )
+                    .small()
+                    .weak(),
+                );
+                self.ui_engine_group(ui);
+            });
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -447,11 +458,12 @@ impl MisoffGuiApp {
             } else {
                 "Activar alivio en vivo"
             };
-            let btn = egui::Button::new(egui::RichText::new(btn_label).size(15.0)).fill(if active {
-                egui::Color32::from_rgb(145, 70, 70)
-            } else {
-                egui::Color32::from_rgb(45, 125, 105)
-            });
+            let btn =
+                egui::Button::new(egui::RichText::new(btn_label).size(15.0)).fill(if active {
+                    egui::Color32::from_rgb(145, 70, 70)
+                } else {
+                    egui::Color32::from_rgb(45, 125, 105)
+                });
             if ui.add_sized([200.0, 36.0], btn).clicked() {
                 self.toggle_live();
             }
@@ -482,7 +494,7 @@ impl MisoffGuiApp {
 
         ui.add_space(10.0);
         ui.group(|ui| {
-            ui.label(egui::RichText::new("Perfil de detonantes (6 modos especializados)").strong());
+            ui.label(egui::RichText::new("Perfil de detonantes").strong());
             ui.horizontal_wrapped(|ui| {
                 for p in TriggerProfileId::ALL {
                     if ui
@@ -490,6 +502,17 @@ impl MisoffGuiApp {
                         .clicked()
                     {
                         self.profile = p;
+                        if let Some((intensity, floor_db, velvet)) = p.recommended_settings() {
+                            self.intensity = intensity;
+                            self.floor_db = floor_db;
+                            self.comfort_velvet = velvet;
+                            // Restore the neural blend this profile was tuned with.
+                            let blend = p.recommended_blend();
+                            if (self.neural_blend - blend).abs() > 1e-3 {
+                                self.neural_blend = blend;
+                                self.restart_live_if_running();
+                            }
+                        }
                         self.push_live_controls();
                     }
                 }
@@ -558,7 +581,9 @@ impl MisoffGuiApp {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label("Preset:");
-                ui.add(egui::TextEdit::singleline(&mut self.preset_name_input).desired_width(140.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.preset_name_input).desired_width(140.0),
+                );
                 if ui.button("Guardar").clicked() {
                     let name = self.preset_name_input.trim().to_string();
                     if !name.is_empty() {
@@ -697,7 +722,7 @@ impl MisoffGuiApp {
                 if ui
                     .selectable_label(
                         self.engine_choice == EngineChoice::HybridEmbedded,
-                        "Híbrido (MisoffNetV2 embebido)",
+                        "Híbrido (MisoffNetV3 embebido)",
                     )
                     .on_hover_text("DSP psicoacústico + red neuronal causal entrenada (168 KB).")
                     .clicked()
@@ -730,14 +755,26 @@ impl MisoffGuiApp {
                 }
             });
 
+            let recommended_blend = self.profile.recommended_blend();
             ui.add_enabled_ui(self.engine_choice != EngineChoice::DspOnly, |ui| {
                 let resp = ui.add(
                     egui::Slider::new(&mut self.neural_blend, 0.0..=1.0)
-                        .text("Mezcla neuronal")
+                        .text(format!(
+                            "Mezcla neuronal ({:.0} % recomendado)",
+                            recommended_blend * 100.0
+                        ))
                         .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
                 );
                 // Applying a blend means rebuilding the engine: only restart when the user lets go.
                 if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                    self.restart_live_if_running();
+                }
+                let is_default = (self.neural_blend - recommended_blend).abs() < 1e-3;
+                if ui
+                    .add_enabled(!is_default, egui::Button::new(format!("Restablecer {:.0} %", recommended_blend * 100.0)))
+                    .clicked()
+                {
+                    self.neural_blend = recommended_blend;
                     self.restart_live_if_running();
                 }
             });
@@ -942,7 +979,11 @@ impl MisoffGuiApp {
                         ui.colored_label(col, if s.passed { "[OK]" } else { "[FALLO]" });
                         ui.label(format!(
                             "{}: ΔRMS {:+.2} dB | Alivio {:.2} dB | TP {:.2} dBFS | {}",
-                            s.name, s.rms_delta_db, s.hf_attenuation_db, s.true_peak_out_dbfs, s.notes
+                            s.name,
+                            s.rms_delta_db,
+                            s.hf_attenuation_db,
+                            s.true_peak_out_dbfs,
+                            s.notes
                         ));
                     });
                 }

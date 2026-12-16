@@ -18,6 +18,12 @@ pub trait TriggerEstimator: Send {
 
     fn reset(&mut self);
     fn name(&self) -> &'static str;
+
+    /// Learned voice evidence of the latest hop, kept apart from DSP voicing, which also
+    /// fires on breathing. `None` when the estimator has no neural model.
+    fn neural_voice(&self) -> Option<f32> {
+        None
+    }
 }
 
 /// Zero-latency causal psychoacoustic estimator (active from day 1 across all 6 profiles).
@@ -192,8 +198,7 @@ impl MisoffNetV2 {
     pub const MAGIC: &'static [u8; 8] = b"MISOFFN2";
 
     fn gru_float_count() -> usize {
-        NEURAL_GROUPS
-            * (2 * NEURAL_GROUP_DIM * 3 * NEURAL_GROUP_DIM + 2 * NEURAL_GROUP_DIM * 3)
+        NEURAL_GROUPS * (2 * NEURAL_GROUP_DIM * 3 * NEURAL_GROUP_DIM + 2 * NEURAL_GROUP_DIM * 3)
     }
 
     pub fn expected_float_count() -> usize {
@@ -216,7 +221,11 @@ impl MisoffNetV2 {
             let arr = [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]];
             off += 4;
             let v = f32::from_le_bytes(arr);
-            if v.is_finite() { v } else { 0.0 }
+            if v.is_finite() {
+                v
+            } else {
+                0.0
+            }
         };
 
         let mut net = Self::default();
@@ -419,6 +428,7 @@ pub struct HybridNeuralEstimator {
     gru2_state: [f32; NEURAL_HIDDEN_DIM],
     gru2_out: [f32; NEURAL_HIDDEN_DIM],
     dsp_triggers: [f32; NUM_ERB_BANDS],
+    neural_voice: f32,
 }
 
 impl HybridNeuralEstimator {
@@ -437,6 +447,7 @@ impl HybridNeuralEstimator {
             gru2_state: [0.0; NEURAL_HIDDEN_DIM],
             gru2_out: [0.0; NEURAL_HIDDEN_DIM],
             dsp_triggers: [0.0; NUM_ERB_BANDS],
+            neural_voice: 0.0,
         }
     }
 }
@@ -511,14 +522,24 @@ impl TriggerEstimator for HybridNeuralEstimator {
         }
 
         // 4. Two stacked Grouped-GRU(64, groups=2) layers (channel-shuffled between layers)
-        step_grouped_gru(&net.gru1, &self.conv_out, &mut self.gru1_state, &mut self.gru1_out);
+        step_grouped_gru(
+            &net.gru1,
+            &self.conv_out,
+            &mut self.gru1_state,
+            &mut self.gru1_out,
+        );
         // Interleave groups so gru2 mixes information across both groups
         let mut shuffled = [0.0f32; NEURAL_HIDDEN_DIM];
         for i in 0..NEURAL_GROUP_DIM {
             shuffled[i] = self.gru1_out[i * 2];
             shuffled[NEURAL_GROUP_DIM + i] = self.gru1_out[i * 2 + 1];
         }
-        step_grouped_gru(&net.gru2, &shuffled, &mut self.gru2_state, &mut self.gru2_out);
+        step_grouped_gru(
+            &net.gru2,
+            &shuffled,
+            &mut self.gru2_state,
+            &mut self.gru2_out,
+        );
 
         // 5. Output heads blended cleanly with psychoacoustic estimator
         let alpha = self.blend_alpha;
@@ -538,8 +559,9 @@ impl TriggerEstimator for HybridNeuralEstimator {
             sp_logit += net.w_out[NUM_ERB_BANDS][h] * self.gru2_out[h];
             st_logit += net.w_out[NUM_ERB_BANDS + 1][h] * self.gru2_out[h];
         }
+        self.neural_voice = sigmoid(sp_logit);
         *out_speech_protect =
-            ((1.0 - alpha) * dsp_speech + alpha * sigmoid(sp_logit)).clamp(0.0, 0.96);
+            ((1.0 - alpha) * dsp_speech + alpha * self.neural_voice).clamp(0.0, 0.96);
         *out_transient_sting =
             ((1.0 - alpha) * dsp_sting + alpha * sigmoid(st_logit)).clamp(0.0, 1.0);
     }
@@ -550,6 +572,12 @@ impl TriggerEstimator for HybridNeuralEstimator {
         self.conv_hist = [[0.0; NEURAL_HIDDEN_DIM]; NEURAL_CONV_K];
         self.gru1_state.fill(0.0);
         self.gru2_state.fill(0.0);
+        self.neural_voice = 0.0;
+    }
+
+    fn neural_voice(&self) -> Option<f32> {
+        // A zero blend means the user asked for DSP decisions only.
+        (self.model.is_some() && self.blend_alpha > 0.0).then_some(self.neural_voice)
     }
 
     fn name(&self) -> &'static str {
