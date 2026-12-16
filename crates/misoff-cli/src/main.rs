@@ -31,8 +31,10 @@ enum ModeArg {
 #[derive(Copy, Clone, PartialEq, Eq, ValueEnum)]
 enum ProfileArg {
     Eating,
+    VoiceCloseMic,
     Breathing,
     Clicks,
+    SubBass,
     Balanced,
 }
 
@@ -40,8 +42,10 @@ impl From<ProfileArg> for TriggerProfileId {
     fn from(value: ProfileArg) -> Self {
         match value {
             ProfileArg::Eating => TriggerProfileId::EatingMouth,
+            ProfileArg::VoiceCloseMic => TriggerProfileId::VoiceCloseMic,
             ProfileArg::Breathing => TriggerProfileId::BreathingSniff,
             ProfileArg::Clicks => TriggerProfileId::ClicksTapping,
+            ProfileArg::SubBass => TriggerProfileId::SubBassImpact,
             ProfileArg::Balanced => TriggerProfileId::Balanced,
         }
     }
@@ -69,6 +73,9 @@ enum Commands {
         floor: f32,
         #[arg(long, default_value_t = -1.0)]
         ceiling: f32,
+        /// Micro-velo cálido adaptativo en pausas silenciosas (0.0 = apagado, 1.0 = -42 dBFS máx.)
+        #[arg(long, default_value_t = 0.0)]
+        velvet: f32,
         #[arg(long)]
         input: Option<String>,
         #[arg(long)]
@@ -86,10 +93,18 @@ enum Commands {
         floor: f32,
         #[arg(long, default_value_t = -1.0)]
         ceiling: f32,
+        #[arg(long, default_value_t = 0.0)]
+        velvet: f32,
         #[arg(long)]
         start: Option<f64>,
         #[arg(long)]
         duration: Option<f64>,
+        /// Archivo opcional de pesos neuronales MisoffNetV2 (.misoffnet)
+        #[arg(long)]
+        model: Option<PathBuf>,
+        /// Factor de mezcla neuronal [0.0..1.0]
+        #[arg(long, default_value_t = 0.5)]
+        model_blend: f32,
         #[arg(long)]
         report: Option<PathBuf>,
     },
@@ -106,9 +121,10 @@ fn main() -> ExitCode {
             intensity,
             floor,
             ceiling,
+            velvet,
             input,
             output,
-        } => cmd_live(mode, profile, intensity, floor, ceiling, input, output),
+        } => cmd_live(mode, profile, intensity, floor, ceiling, velvet, input, output),
         Commands::Process {
             input,
             output,
@@ -116,10 +132,26 @@ fn main() -> ExitCode {
             intensity,
             floor,
             ceiling,
+            velvet,
             start,
             duration,
+            model,
+            model_blend,
             report,
-        } => cmd_process(input, output, profile, intensity, floor, ceiling, start, duration, report),
+        } => cmd_process(
+            input,
+            output,
+            profile,
+            intensity,
+            floor,
+            ceiling,
+            velvet,
+            start,
+            duration,
+            model,
+            model_blend,
+            report,
+        ),
     }
 }
 
@@ -135,7 +167,7 @@ fn cmd_bench(json: bool) -> ExitCode {
         }
     } else {
         println!(
-            "=== Misoff Benchmark Sintético ({} Hz, latencia algorítmica: {:.2} ms) ===",
+            "=== Misoff Benchmark Sintético ({} Hz, WOLA asimétrica 512/128, 32 ERB, latencia: {:.2} ms) ===",
             report.sample_rate, report.algorithmic_latency_ms
         );
         println!(
@@ -146,17 +178,17 @@ fn cmd_bench(json: bool) -> ExitCode {
             report.estimated_single_core_pct
         );
         println!(
-            "{:<30} {:>8} {:>10} {:>10} {:>9} {:>6}",
-            "Escenario", "RMS ΔdB", "Alivio HF", "Pico dBFS", "Prot.Voz", "Estado"
+            "{:<31} {:>8} {:>10} {:>10} {:>9} {:>6}",
+            "Escenario", "RMS ΔdB", "Alivio", "TruePeak", "Prot.Voz", "Estado"
         );
-        println!("{}", "-".repeat(80));
+        println!("{}", "-".repeat(82));
         for s in &report.scenarios {
             println!(
-                "{:<30} {:>+7.2} {:>8.2} dB {:>9.2} {:>8.0}% {:>6}",
+                "{:<31} {:>+7.2} {:>8.2} dB {:>9.2} {:>8.0}% {:>6}",
                 s.name,
                 s.rms_delta_db,
                 s.hf_attenuation_db,
-                s.peak_out_dbfs,
+                s.true_peak_out_dbfs,
                 s.avg_speech_protection * 100.0,
                 if s.passed { "OK" } else { "FALLO" }
             );
@@ -164,7 +196,7 @@ fn cmd_bench(json: bool) -> ExitCode {
         println!(
             "\nResultado global: {}",
             if report.all_passed {
-                "APROBADO (todas las garantías de voz, alivio sin muteo y seguridad auditiva cumplidas)"
+                "APROBADO (voz, risas agudas 70-800 Hz, alivio sin muteo, True-Peak 4x y anti-shock cumplidos)"
             } else {
                 "FALLO"
             }
@@ -209,12 +241,14 @@ fn cmd_devices() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cmd_live(
     mode: ModeArg,
     profile: ProfileArg,
     intensity: f32,
     floor: f32,
     ceiling: f32,
+    velvet: f32,
     input: Option<String>,
     output: Option<String>,
 ) -> ExitCode {
@@ -228,6 +262,7 @@ fn cmd_live(
         intensity,
         naturalness_floor: floor,
         safety_ceiling_db: ceiling,
+        comfort_velvet_level: velvet,
         anti_feedback: live_mode == LiveMode::MicTransparency,
         ..MisoffConfig::default()
     };
@@ -249,7 +284,7 @@ fn cmd_live(
     }
 
     println!(
-        "Misoff en vivo activo | Modo: {} | Perfil: {} | Intensidad: {:.0}% | Techo seguro: {:.1} dBFS",
+        "Misoff en vivo activo | Modo: {} | Perfil: {} | Intensidad: {:.0}% | Techo True-Peak: {:.1} dBFS",
         if live_mode == LiveMode::SystemAudio {
             "Audio del Sistema"
         } else {
@@ -265,13 +300,15 @@ fn cmd_live(
         std::thread::sleep(Duration::from_millis(500));
         let (tel, sys_lat) = session.telemetry();
         println!(
-            "  Alivio: {:>4.1} dB | Prot. Voz: {:>3.0}% | Lat. DSP/Sist: {:.2}/{:.1} ms | Hop: {:>4.0} µs | Pico: {:>5.1} dBFS{}",
+            "  Alivio: {:>4.1} dB | Prot. Voz: {:>3.0}% | Lat. DSP/Sist: {:.2}/{:.1} ms | Hop: {:>4.0} µs | TP: {:>5.1} dBFS | Est: {:>4.1} dBA{}{}",
             tel.attenuation_db,
             tel.speech_protection * 100.0,
             tel.algorithmic_latency_ms,
             sys_lat,
             tel.last_hop_us,
-            tel.peak_out_dbfs,
+            tel.true_peak_out_dbfs,
+            tel.est_output_dba,
+            if tel.shock_guard_active { " [ANTI-SHOCK]" } else { "" },
             if tel.feedback_guard_active {
                 " [ANTI-ACOPLE]"
             } else {
@@ -300,8 +337,11 @@ fn cmd_process(
     intensity: f32,
     floor: f32,
     ceiling: f32,
+    velvet: f32,
     start: Option<f64>,
     duration: Option<f64>,
+    model: Option<PathBuf>,
+    model_blend: f32,
     report_path: Option<PathBuf>,
 ) -> ExitCode {
     let cfg = MisoffConfig {
@@ -309,6 +349,7 @@ fn cmd_process(
         intensity,
         naturalness_floor: floor,
         safety_ceiling_db: ceiling,
+        comfort_velvet_level: velvet,
         ..MisoffConfig::default()
     };
 
@@ -316,6 +357,8 @@ fn cmd_process(
         config: cfg,
         start_sec: start,
         duration_sec: duration,
+        model_path: model,
+        model_blend,
     };
 
     match process_media_file(&input, &output, &opts) {
@@ -323,13 +366,32 @@ fn cmd_process(
             println!("=== Informe de Procesamiento Seguro Misoff ===");
             println!("Entrada:                 {}", rep.input_path);
             println!("Salida aliviada:         {}", rep.output_path);
-            println!("Duración:                {:.2} s ({} Hz, {} ch)", rep.duration_sec, rep.sample_rate, rep.channels);
-            println!("Perfil / Intensidad:     {} / {:.0}%", rep.profile, rep.intensity * 100.0);
+            println!(
+                "Duración:                {:.2} s ({} Hz, {} ch)",
+                rep.duration_sec, rep.sample_rate, rep.channels
+            );
+            println!(
+                "Perfil / Intensidad:     {} / {:.0}%",
+                rep.profile,
+                rep.intensity * 100.0
+            );
             println!("Frames con detonantes:   {:.1}%", rep.trigger_frames_pct);
-            println!("Alivio medio / máximo:   {:.2} dB / {:.2} dB", rep.avg_trigger_attenuation_db, rep.max_trigger_attenuation_db);
+            println!(
+                "Alivio medio / máximo:   {:.2} dB / {:.2} dB",
+                rep.avg_trigger_attenuation_db, rep.max_trigger_attenuation_db
+            );
             println!("Voz/armonía protegida:   {:.1}% de frames", rep.speech_frames_pct);
-            println!("Pico máximo de salida:   {:.2} dBFS (limitador activado {} veces)", rep.peak_output_dbfs, rep.safety_limiter_activations);
-            println!("Velocidad:               {:.1} ms (RTF {:.4})", rep.processing_time_ms, rep.real_time_factor);
+            println!(
+                "Pico / True-Peak 4x:     {:.2} / {:.2} dBFS (limitador {}, anti-shock {})",
+                rep.peak_output_dbfs,
+                rep.true_peak_output_dbfs,
+                rep.safety_limiter_activations,
+                rep.shock_guard_activations
+            );
+            println!(
+                "Velocidad:               {:.1} ms (RTF {:.4})",
+                rep.processing_time_ms, rep.real_time_factor
+            );
             println!("\nRecordatorio ético: verifica primero estas métricas y empieza cualquier prueba humana por el archivo ya procesado.");
 
             if let Some(rp) = report_path {

@@ -16,6 +16,8 @@ pub struct ProcessOptions {
     pub config: MisoffConfig,
     pub start_sec: Option<f64>,
     pub duration_sec: Option<f64>,
+    pub model_path: Option<std::path::PathBuf>,
+    pub model_blend: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,7 +34,9 @@ pub struct ProcessReport {
     pub max_trigger_attenuation_db: f32,
     pub speech_frames_pct: f32,
     pub peak_output_dbfs: f32,
+    pub true_peak_output_dbfs: f32,
     pub safety_limiter_activations: u64,
+    pub shock_guard_activations: u64,
     pub processing_time_ms: f64,
     pub real_time_factor: f64,
 }
@@ -81,7 +85,9 @@ struct StatsAccumulator {
     atten_sum_db: f64,
     max_atten_db: f32,
     peak_linear: f32,
+    max_true_peak_db: f32,
     limiter_hits: u64,
+    shock_hits: u64,
 }
 
 impl StatsAccumulator {
@@ -93,7 +99,9 @@ impl StatsAccumulator {
             atten_sum_db: 0.0,
             max_atten_db: 0.0,
             peak_linear: 0.0,
+            max_true_peak_db: -120.0,
             limiter_hits: 0,
+            shock_hits: 0,
         }
     }
 
@@ -112,6 +120,12 @@ impl StatsAccumulator {
         }
         if tel.safety_limiting {
             self.limiter_hits += 1;
+        }
+        if tel.shock_guard_active {
+            self.shock_hits += 1;
+        }
+        if tel.true_peak_out_dbfs > self.max_true_peak_db {
+            self.max_true_peak_db = tel.true_peak_out_dbfs;
         }
         for &s in chunk {
             let a = s.abs();
@@ -156,10 +170,26 @@ impl StatsAccumulator {
             max_trigger_attenuation_db: self.max_atten_db,
             speech_frames_pct: (self.speech_hops as f32 / denom) * 100.0,
             peak_output_dbfs: peak_db,
+            true_peak_output_dbfs: self.max_true_peak_db.max(peak_db),
             safety_limiter_activations: self.limiter_hits,
+            shock_guard_activations: self.shock_hits,
             processing_time_ms: elapsed_ms,
             real_time_factor: (elapsed_ms / 1000.0) / dur.max(1e-6),
         }
+    }
+}
+
+fn build_engine(cfg: MisoffConfig, opts: &ProcessOptions) -> Result<MisoffEngine, AudioError> {
+    if let Some(ref mp) = opts.model_path {
+        let bytes = std::fs::read(mp)?;
+        MisoffEngine::with_neural_bytes(cfg, &bytes, opts.model_blend).ok_or_else(|| {
+            AudioError::Stream(format!(
+                "Archivo de modelo MisoffNetV2 inválido: {}",
+                mp.display()
+            ))
+        })
+    } else {
+        Ok(MisoffEngine::new(cfg))
     }
 }
 
@@ -212,7 +242,7 @@ fn process_wav_native(
     let mut cfg = opts.config.sanitized();
     cfg.sample_rate = sr;
     cfg.channels = ch;
-    let mut engine = MisoffEngine::new(cfg);
+    let mut engine = build_engine(cfg, opts)?;
     let mut stats = StatsAccumulator::new();
 
     let hop_samples = HOP_SIZE * ch;
@@ -344,7 +374,7 @@ fn process_via_ffmpeg(
     let mut cfg = opts.config.sanitized();
     cfg.sample_rate = sr;
     cfg.channels = ch;
-    let mut engine = MisoffEngine::new(cfg);
+    let mut engine = build_engine(cfg, opts)?;
     let mut stats = StatsAccumulator::new();
 
     const HOP_SAMPLES: usize = HOP_SIZE * 2;
@@ -455,10 +485,13 @@ mod tests {
             },
             start_sec: None,
             duration_sec: None,
+            model_path: None,
+            model_blend: 0.5,
         };
 
         let rep = process_media_file(&in_path, &out_path, &opts).unwrap();
         assert!(rep.peak_output_dbfs <= -0.95);
+        assert!(rep.true_peak_output_dbfs <= -0.95);
         assert!(rep.avg_trigger_attenuation_db > 0.5);
         assert!(rep.speech_frames_pct > 10.0);
 

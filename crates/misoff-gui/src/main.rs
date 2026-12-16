@@ -3,8 +3,8 @@ use std::sync::mpsc::{self, Receiver};
 
 use eframe::egui;
 use misoff_audio::{
-    list_audio_devices, process_media_file, AudioDevicesList, LiveMode, LiveSession,
-    ProcessOptions, ProcessReport,
+    list_audio_devices, load_presets, process_media_file, save_preset, AudioDevicesList, LiveMode,
+    LiveSession, PresetStore, ProcessOptions, ProcessReport, UserPreset,
 };
 use misoff_core::profile::MisoffConfig;
 use misoff_core::{run_benchmark_suite, BenchmarkReport, TriggerProfileId};
@@ -24,6 +24,7 @@ struct MisoffGuiApp {
     intensity: f32,
     floor_db: f32,
     ceiling_db: f32,
+    comfort_velvet: f32,
     anti_feedback: bool,
     bypass: bool,
     devices: AudioDevicesList,
@@ -31,6 +32,10 @@ struct MisoffGuiApp {
     selected_output_idx: Option<usize>,
     session: Option<LiveSession>,
     live_status_err: Option<String>,
+    // User presets
+    preset_store: PresetStore,
+    preset_name_input: String,
+    preset_msg: Option<String>,
     // Safe tester state
     media_input: String,
     media_output: String,
@@ -52,6 +57,7 @@ impl MisoffGuiApp {
         let devices = list_audio_devices();
         let selected_input_idx = devices.inputs.iter().position(|d| d.is_default);
         let selected_output_idx = devices.outputs.iter().position(|d| d.is_default);
+        let preset_store = load_presets();
         Self {
             tab: Tab::Live,
             mode: LiveMode::SystemAudio,
@@ -59,6 +65,7 @@ impl MisoffGuiApp {
             intensity: 0.78,
             floor_db: -17.0,
             ceiling_db: -1.0,
+            comfort_velvet: 0.0,
             anti_feedback: false,
             bypass: false,
             devices,
@@ -66,6 +73,9 @@ impl MisoffGuiApp {
             selected_output_idx,
             session: None,
             live_status_err: None,
+            preset_store,
+            preset_name_input: "Mi calibración".to_string(),
+            preset_msg: None,
             media_input: String::new(),
             media_output: String::new(),
             clip_start_str: String::new(),
@@ -89,9 +99,21 @@ impl MisoffGuiApp {
             intensity: self.intensity,
             naturalness_floor: floor_linear,
             safety_ceiling_db: self.ceiling_db,
+            comfort_velvet_level: self.comfort_velvet,
             anti_feedback: self.anti_feedback || self.mode == LiveMode::MicTransparency,
             bypass: self.bypass,
         }
+    }
+
+    fn apply_config(&mut self, cfg: MisoffConfig) {
+        let c = cfg.sanitized();
+        self.profile = c.profile;
+        self.intensity = c.intensity;
+        self.floor_db = (20.0 * c.naturalness_floor.log10()).clamp(-24.0, -8.0);
+        self.ceiling_db = c.safety_ceiling_db;
+        self.comfort_velvet = c.comfort_velvet_level;
+        self.anti_feedback = c.anti_feedback;
+        self.push_live_controls();
     }
 
     fn push_live_controls(&self) {
@@ -102,6 +124,7 @@ impl MisoffGuiApp {
             let floor_linear = 10.0f32.powf(self.floor_db / 20.0).clamp(0.05, 0.50);
             ctrl.set_naturalness_floor(floor_linear);
             ctrl.set_safety_ceiling_db(self.ceiling_db);
+            ctrl.set_comfort_velvet_level(self.comfort_velvet);
             ctrl.set_anti_feedback(self.anti_feedback || self.mode == LiveMode::MicTransparency);
             ctrl.set_bypass(self.bypass);
         }
@@ -191,11 +214,11 @@ impl eframe::App for MisoffGuiApp {
                         .color(egui::Color32::from_rgb(225, 240, 236)),
                 );
                 ui.label(
-                    egui::RichText::new("Alivio selectivo de misofonía")
+                    egui::RichText::new("Alivio selectivo • WOLA 512/128 • 32 ERB")
                         .color(egui::Color32::from_rgb(155, 175, 175)),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let badge = format!("Canal seguro <= {:.1} dBFS", self.ceiling_db);
+                    let badge = format!("True-Peak <= {:.1} dBFS", self.ceiling_db);
                     ui.label(
                         egui::RichText::new(badge)
                             .small()
@@ -284,7 +307,7 @@ impl MisoffGuiApp {
             } else {
                 ui.label(
                     egui::RichText::new(
-                        "Capta el entorno por micrófono y lo devuelve al instante por tus auriculares con guardia anti-acople.",
+                        "Capta el entorno por micrófono y lo devuelve al instante por tus auriculares con guardia anti-acople y anti-shock TTTS.",
                     )
                     .small()
                     .weak(),
@@ -327,12 +350,15 @@ impl MisoffGuiApp {
 
         if let Some(err) = &self.live_status_err {
             ui.add_space(4.0);
-            ui.colored_label(egui::Color32::from_rgb(235, 120, 120), format!("Aviso: {err}"));
+            ui.colored_label(
+                egui::Color32::from_rgb(235, 120, 120),
+                format!("Aviso: {err}"),
+            );
         }
 
         ui.add_space(10.0);
         ui.group(|ui| {
-            ui.label(egui::RichText::new("Perfil de detonantes").strong());
+            ui.label(egui::RichText::new("Perfil de detonantes (6 modos especializados)").strong());
             ui.horizontal_wrapped(|ui| {
                 for p in TriggerProfileId::ALL {
                     if ui
@@ -374,8 +400,22 @@ impl MisoffGuiApp {
 
             changed |= ui
                 .add(
-                    egui::Slider::new(&mut self.ceiling_db, -6.0..=-0.5)
-                        .text("Techo de seguridad auditiva")
+                    egui::Slider::new(&mut self.comfort_velvet, 0.0..=1.0)
+                        .text("Micro-velo cálido en pausas (opcional)")
+                        .custom_formatter(|v, _| {
+                            if v < 0.01 {
+                                "Apagado".to_string()
+                            } else {
+                                format!("{:.0}%", v * 100.0)
+                            }
+                        }),
+                )
+                .changed();
+
+            changed |= ui
+                .add(
+                    egui::Slider::new(&mut self.ceiling_db, -12.0..=-0.5)
+                        .text("Techo seguro True-Peak 4x")
                         .custom_formatter(|v, _| format!("{v:.1} dBFS")),
                 )
                 .changed();
@@ -390,6 +430,44 @@ impl MisoffGuiApp {
             if changed {
                 self.push_live_controls();
             }
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("Preset:");
+                ui.add(egui::TextEdit::singleline(&mut self.preset_name_input).desired_width(140.0));
+                if ui.button("Guardar").clicked() {
+                    let name = self.preset_name_input.trim().to_string();
+                    if !name.is_empty() {
+                        match save_preset(UserPreset {
+                            name,
+                            config: self.current_config(),
+                        }) {
+                            Ok(_) => {
+                                self.preset_store = load_presets();
+                                self.preset_msg = Some("Preset guardado.".into());
+                            }
+                            Err(e) => self.preset_msg = Some(format!("Error: {e}")),
+                        }
+                    }
+                }
+                let loaded_presets = self.preset_store.presets.clone();
+                if !loaded_presets.is_empty() {
+                    egui::ComboBox::from_id_salt("load_preset_cb")
+                        .selected_text("Cargar preset...")
+                        .show_ui(ui, |ui| {
+                            for p in &loaded_presets {
+                                if ui.selectable_label(false, &p.name).clicked() {
+                                    self.preset_name_input = p.name.clone();
+                                    self.apply_config(p.config);
+                                    self.preset_msg = Some(format!("Cargado «{}»", p.name));
+                                }
+                            }
+                        });
+                }
+                if let Some(msg) = &self.preset_msg {
+                    ui.label(egui::RichText::new(msg).small().weak());
+                }
+            });
         });
 
         ui.add_space(8.0);
@@ -442,7 +520,7 @@ impl MisoffGuiApp {
 
         ui.add_space(8.0);
         ui.group(|ui| {
-            ui.label(egui::RichText::new("Telemetría en vivo").strong());
+            ui.label(egui::RichText::new("Telemetría en vivo y salud auditiva").strong());
             if let Some(sess) = &self.session {
                 let (tel, sys_lat) = sess.telemetry();
                 ui.horizontal(|ui| {
@@ -453,22 +531,27 @@ impl MisoffGuiApp {
                     );
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Voz protegida:");
+                    ui.label("Voz/Risa protegida:");
                     ui.add(
                         egui::ProgressBar::new(tel.speech_protection.clamp(0.0, 1.0))
                             .text(format!("{:.0}%", tel.speech_protection * 100.0)),
                     );
                 });
                 ui.label(format!(
-                    "Latencia algorítmica: {:.2} ms | Sistema: {:.1} ms | Hop CPU: {:.0} µs | Pico: {:.1} dBFS",
-                    tel.algorithmic_latency_ms, sys_lat, tel.last_hop_us, tel.peak_out_dbfs
+                    "Latencia DSP / Sistema: {:.2} ms / {:.1} ms | Hop CPU: {:.0} µs | True-Peak 4x: {:.1} dBFS",
+                    tel.algorithmic_latency_ms, sys_lat, tel.last_hop_us, tel.true_peak_out_dbfs
                 ));
-                if tel.safety_limiting || tel.feedback_guard_active {
+                ui.label(format!(
+                    "Nivel estimado (A): {:.1} dBA | Dosis semanal sensible WHO-ITU H.870: {:.3}%",
+                    tel.est_output_dba, tel.dose_pct_weekly_sensitive
+                ));
+                if tel.safety_limiting || tel.shock_guard_active || tel.feedback_guard_active {
                     ui.colored_label(
                         egui::Color32::from_rgb(130, 215, 175),
                         format!(
-                            "Protección activa: {}{}",
-                            if tel.safety_limiting { "[Limitador de techo] " } else { "" },
+                            "Protección activa: {}{}{}",
+                            if tel.safety_limiting { "[True-Peak] " } else { "" },
+                            if tel.shock_guard_active { "[Anti-Shock TTTS] " } else { "" },
                             if tel.feedback_guard_active { "[Anti-acople]" } else { "" }
                         ),
                     );
@@ -486,7 +569,7 @@ impl MisoffGuiApp {
         ui.add_space(6.0);
         ui.label(
             egui::RichText::new(
-                "Procesa primero un vídeo o audio de prueba (ej. un fragmento de 20 s) y revisa sus métricas objetivas antes de escucharlo.",
+                "Procesa primero un vídeo o audio de prueba (ej. 20 s) y revisa sus métricas objetivas antes de escucharlo.",
             )
             .weak(),
         );
@@ -498,7 +581,10 @@ impl MisoffGuiApp {
                 ui.text_edit_singleline(&mut self.media_input);
                 if ui.button("Elegir...").clicked() {
                     if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("Vídeo/Audio", &["mp4", "mkv", "webm", "mov", "wav", "mp3", "m4a"])
+                        .add_filter(
+                            "Vídeo/Audio",
+                            &["mp4", "mkv", "webm", "mov", "wav", "mp3", "m4a"],
+                        )
                         .pick_file()
                     {
                         self.media_input = p.display().to_string();
@@ -548,6 +634,8 @@ impl MisoffGuiApp {
                     config: self.current_config(),
                     start_sec: start,
                     duration_sec: dur,
+                    model_path: None,
+                    model_blend: 0.5,
                 };
                 let (tx, rx) = mpsc::channel();
                 self.media_rx = Some(rx);
@@ -562,7 +650,10 @@ impl MisoffGuiApp {
 
         if let Some(err) = &self.media_error {
             ui.add_space(6.0);
-            ui.colored_label(egui::Color32::from_rgb(235, 120, 120), format!("Error: {err}"));
+            ui.colored_label(
+                egui::Color32::from_rgb(235, 120, 120),
+                format!("Error: {err}"),
+            );
         }
 
         if let Some(rep) = &self.media_report {
@@ -570,15 +661,24 @@ impl MisoffGuiApp {
             ui.group(|ui| {
                 ui.label(egui::RichText::new("Informe objetivo de verificación").strong());
                 ui.label(format!("Duración procesada: {:.2} s", rep.duration_sec));
-                ui.label(format!("Detonantes detectados: {:.1}% de frames", rep.trigger_frames_pct));
+                ui.label(format!(
+                    "Detonantes detectados: {:.1}% de frames",
+                    rep.trigger_frames_pct
+                ));
                 ui.label(format!(
                     "Alivio medio / máximo: {:.2} dB / {:.2} dB",
                     rep.avg_trigger_attenuation_db, rep.max_trigger_attenuation_db
                 ));
-                ui.label(format!("Voz/armonía protegida: {:.1}% de frames", rep.speech_frames_pct));
                 ui.label(format!(
-                    "Pico máximo seguro: {:.2} dBFS (limitador {} veces)",
-                    rep.peak_output_dbfs, rep.safety_limiter_activations
+                    "Voz/armonía protegida: {:.1}% de frames",
+                    rep.speech_frames_pct
+                ));
+                ui.label(format!(
+                    "Pico / True-Peak 4x: {:.2} / {:.2} dBFS (limitador {}, anti-shock {})",
+                    rep.peak_output_dbfs,
+                    rep.true_peak_output_dbfs,
+                    rep.safety_limiter_activations,
+                    rep.shock_guard_activations
                 ));
                 ui.label(format!(
                     "Tiempo de proceso: {:.0} ms (RTF {:.4})",
@@ -595,12 +695,13 @@ impl MisoffGuiApp {
     fn ui_diagnostics_tab(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         ui.group(|ui| {
-            ui.label(egui::RichText::new("Garantías de canal auditivo sano").strong());
-            ui.label("• Sin ganancia positiva: el motor nunca amplifica por encima de 0 dB.");
-            ui.label("• Piso de naturalidad: nunca mutea los detonantes ni crea cortes bruscos.");
-            ui.label("• Filtro DC 20 Hz + sanitización NaN/Inf + limitador de techo configurable.");
-            ui.label("• Protección vocal ampliada (75–500 Hz) para voces graves, femeninas y risas.");
-            ui.label("• Guardia anti-acople automática en modo micrófono -> auriculares.");
+            ui.label(egui::RichText::new("Garantías de canal auditivo sano (Nivel Médico)").strong());
+            ui.label("• WOLA asimétrica 512/128 (93.75 Hz/bin, 32 bandas ERB, 5.33 ms de latencia algorítmica).");
+            ui.label("• Protección vocal ampliada 70–800 Hz + peine armónico (voces graves, femeninas, risas y canto).");
+            ui.label("• Pre-detección gratuita intra-hop (2.67 ms) + separación causal Transitorio/Tonal.");
+            ui.label("• Limitador True-Peak 4x (ITU-R BS.1770-4) + Anti-Shock TTTS + Dosis WHO-ITU H.870.");
+            ui.label("• Piso de naturalidad anti-muteo + Micro-velo cálido adaptativo opcional.");
+            ui.label("• Motor híbrido listo para pesos neuronales causales MisoffNetV2 (.misoffnet).");
         });
 
         ui.add_space(8.0);
@@ -642,8 +743,8 @@ impl MisoffGuiApp {
                         };
                         ui.colored_label(col, if s.passed { "[OK]" } else { "[FALLO]" });
                         ui.label(format!(
-                            "{}: ΔRMS {:+.2} dB | Alivio HF {:.2} dB | Pico {:.2} dBFS | {}",
-                            s.name, s.rms_delta_db, s.hf_attenuation_db, s.peak_out_dbfs, s.notes
+                            "{}: ΔRMS {:+.2} dB | Alivio {:.2} dB | TP {:.2} dBFS | {}",
+                            s.name, s.rms_delta_db, s.hf_attenuation_db, s.true_peak_out_dbfs, s.notes
                         ));
                     });
                 }
@@ -668,8 +769,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Misoff — Alivio Selectivo de Misofonía")
-            .with_inner_size([720.0, 660.0])
-            .with_min_inner_size([560.0, 520.0]),
+            .with_inner_size([760.0, 720.0])
+            .with_min_inner_size([580.0, 560.0]),
         ..Default::default()
     };
     eframe::run_native(

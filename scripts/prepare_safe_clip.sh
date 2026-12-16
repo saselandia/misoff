@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
-    echo "Uso: $0 <entrada> <salida> [inicio_seg] [duracion_seg] [perfil:eating|breathing|clicks|balanced] [intensidad:0..1]"
+    echo "Uso: $0 <entrada> <salida> [inicio_seg] [duracion_seg] [perfil:eating|voice-close-mic|breathing|clicks|sub-bass|balanced] [intensidad:0..1]"
     exit 1
 fi
 

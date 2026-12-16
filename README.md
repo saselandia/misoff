@@ -2,7 +2,7 @@
 
 Aplicación multiplataforma ultra-ligera y de latencia mínima para aliviar selectivamente los sonidos que provocan misofonía **sin mutear** y preservando con claridad voces, risas, música y entorno.
 
-> Consulta [GOALS.md](GOALS.md) para las metas del proyecto, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) para la arquitectura DSP/FFI y [docs/TESTING_PROTOCOL.md](docs/TESTING_PROTOCOL.md) para el protocolo ético de pruebas mínimas.
+> Consulta [GOALS.md](GOALS.md) para las metas del proyecto, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) para la arquitectura DSP/FFI, [docs/MISOPHONIA_SCIENTIFIC_STUDY.md](docs/MISOPHONIA_SCIENTIFIC_STUDY.md) para el estudio científico y acústico (Hz/ms/dB) completo, y [docs/TESTING_PROTOCOL.md](docs/TESTING_PROTOCOL.md) para el protocolo ético de pruebas mínimas.
 
 ## Características principales (MVP)
 - **Latencia algorítmica mínima**: `2.67 ms` de salto (`5.33 ms` de ventana STFT a `48 kHz`), sin asignaciones de memoria en el hilo de audio.

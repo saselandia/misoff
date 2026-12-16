@@ -9,6 +9,7 @@ pub struct SharedControl {
     intensity_bits: AtomicU32,
     floor_bits: AtomicU32,
     ceiling_db_bits: AtomicU32,
+    velvet_bits: AtomicU32,
     anti_feedback: AtomicBool,
     bypass: AtomicBool,
     running: AtomicBool,
@@ -22,6 +23,7 @@ impl SharedControl {
             intensity_bits: AtomicU32::new(cfg.intensity.to_bits()),
             floor_bits: AtomicU32::new(cfg.naturalness_floor.to_bits()),
             ceiling_db_bits: AtomicU32::new(cfg.safety_ceiling_db.to_bits()),
+            velvet_bits: AtomicU32::new(cfg.comfort_velvet_level.to_bits()),
             anti_feedback: AtomicBool::new(cfg.anti_feedback),
             bypass: AtomicBool::new(cfg.bypass),
             running: AtomicBool::new(true),
@@ -45,6 +47,11 @@ impl SharedControl {
     pub fn set_safety_ceiling_db(&self, ceiling_db: f32) {
         self.ceiling_db_bits
             .store(ceiling_db.clamp(-12.0, -0.3).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set_comfort_velvet_level(&self, velvet: f32) {
+        self.velvet_bits
+            .store(velvet.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
     pub fn set_anti_feedback(&self, enabled: bool) {
@@ -75,6 +82,7 @@ impl SharedControl {
             intensity: f32::from_bits(self.intensity_bits.load(Ordering::Relaxed)),
             naturalness_floor: f32::from_bits(self.floor_bits.load(Ordering::Relaxed)),
             safety_ceiling_db: f32::from_bits(self.ceiling_db_bits.load(Ordering::Relaxed)),
+            comfort_velvet_level: f32::from_bits(self.velvet_bits.load(Ordering::Relaxed)),
             anti_feedback: self.anti_feedback.load(Ordering::Relaxed),
             bypass: self.bypass.load(Ordering::Relaxed),
         }
@@ -90,7 +98,11 @@ pub struct SharedTelemetry {
     system_latency_ms_bits: AtomicU32,
     last_hop_us_bits: AtomicU32,
     peak_out_dbfs_bits: AtomicU32,
+    true_peak_out_dbfs_bits: AtomicU32,
+    est_output_dba_bits: AtomicU32,
+    dose_pct_bits: AtomicU32,
     safety_limiting: AtomicBool,
+    shock_guard_active: AtomicBool,
     feedback_guard_active: AtomicBool,
 }
 
@@ -104,7 +116,11 @@ impl Default for SharedTelemetry {
             system_latency_ms_bits: AtomicU32::new(0.0f32.to_bits()),
             last_hop_us_bits: AtomicU32::new(0.0f32.to_bits()),
             peak_out_dbfs_bits: AtomicU32::new((-100.0f32).to_bits()),
+            true_peak_out_dbfs_bits: AtomicU32::new((-100.0f32).to_bits()),
+            est_output_dba_bits: AtomicU32::new(30.0f32.to_bits()),
+            dose_pct_bits: AtomicU32::new(0.0f32.to_bits()),
             safety_limiting: AtomicBool::new(false),
+            shock_guard_active: AtomicBool::new(false),
             feedback_guard_active: AtomicBool::new(false),
         }
     }
@@ -126,8 +142,16 @@ impl SharedTelemetry {
             .store(snap.last_hop_us.to_bits(), Ordering::Relaxed);
         self.peak_out_dbfs_bits
             .store(snap.peak_out_dbfs.to_bits(), Ordering::Relaxed);
+        self.true_peak_out_dbfs_bits
+            .store(snap.true_peak_out_dbfs.to_bits(), Ordering::Relaxed);
+        self.est_output_dba_bits
+            .store(snap.est_output_dba.to_bits(), Ordering::Relaxed);
+        self.dose_pct_bits
+            .store(snap.dose_pct_weekly_sensitive.to_bits(), Ordering::Relaxed);
         self.safety_limiting
             .store(snap.safety_limiting, Ordering::Relaxed);
+        self.shock_guard_active
+            .store(snap.shock_guard_active, Ordering::Relaxed);
         self.feedback_guard_active
             .store(snap.feedback_guard_active, Ordering::Relaxed);
     }
@@ -142,7 +166,13 @@ impl SharedTelemetry {
             ),
             last_hop_us: f32::from_bits(self.last_hop_us_bits.load(Ordering::Relaxed)),
             peak_out_dbfs: f32::from_bits(self.peak_out_dbfs_bits.load(Ordering::Relaxed)),
+            true_peak_out_dbfs: f32::from_bits(
+                self.true_peak_out_dbfs_bits.load(Ordering::Relaxed),
+            ),
+            est_output_dba: f32::from_bits(self.est_output_dba_bits.load(Ordering::Relaxed)),
+            dose_pct_weekly_sensitive: f32::from_bits(self.dose_pct_bits.load(Ordering::Relaxed)),
             safety_limiting: self.safety_limiting.load(Ordering::Relaxed),
+            shock_guard_active: self.shock_guard_active.load(Ordering::Relaxed),
             feedback_guard_active: self.feedback_guard_active.load(Ordering::Relaxed),
         };
         let sys_lat = f32::from_bits(self.system_latency_ms_bits.load(Ordering::Relaxed));

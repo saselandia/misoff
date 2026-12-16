@@ -3,11 +3,10 @@ use std::time::Instant;
 
 use serde::Serialize;
 
+use crate::erb::SYNTH_LEN;
 use crate::profile::{MisoffConfig, TriggerProfileId};
 use crate::MisoffEngine;
 
-/// Deterministic PRNG (xorshift64) so synthetic benchmarks require no external crates
-/// and remain 100% reproducible.
 struct Rng(u64);
 
 impl Rng {
@@ -25,7 +24,6 @@ impl Rng {
         (x >> 16) as u32
     }
 
-    /// Uniform in [-1.0, 1.0]
     #[inline]
     fn next_bipolar(&mut self) -> f32 {
         (self.next_u32() as f32 / u32::MAX as f32) * 2.0 - 1.0
@@ -40,8 +38,10 @@ pub struct ScenarioResult {
     pub hf_attenuation_db: f32,
     pub residual_rms_dbfs: f32,
     pub peak_out_dbfs: f32,
+    pub true_peak_out_dbfs: f32,
     pub avg_speech_protection: f32,
     pub feedback_guard_triggered: bool,
+    pub shock_guard_triggered: bool,
     pub passed: bool,
     pub notes: String,
 }
@@ -58,7 +58,7 @@ pub struct BenchmarkReport {
     pub all_passed: bool,
 }
 
-/// Generates synthetic clean female voice (F0 220-330 Hz + vocal formants + brief /s/ tails).
+/// Generates synthetic clean female voice (F0 220-340 Hz + formants + brief /s/ tails).
 pub fn gen_clean_female_voice(sr: u32, duration_sec: f32) -> Vec<f32> {
     let n = (sr as f32 * duration_sec) as usize;
     let mut out = vec![0.0f32; n];
@@ -75,12 +75,30 @@ pub fn gen_clean_female_voice(sr: u32, duration_sec: f32) -> Vec<f32> {
             + 0.22 * (3.0 * phase).sin()
             + 0.14 * (4.0 * phase).sin()
             + 0.08 * (6.0 * phase).sin();
-        // Gentle /s/ consonant bursts at syllable ends
         let s_env = ((t * 3.4 - 0.85).sin() - 0.82).max(0.0) * 5.0;
         let w = rng.next_bipolar();
         let hp_noise = w - s_lp;
         s_lp += 0.35 * (w - s_lp);
         *s = (0.20 * syll * harmonics + 0.03 * s_env.min(1.0) * hp_noise).clamp(-0.9, 0.9);
+    }
+    out
+}
+
+/// Generates high-pitched female laughter bursts (F0 340-620 Hz @ 5 Hz cadence, e.g. TWICE laughs).
+pub fn gen_female_laughter_high_pitch(sr: u32, duration_sec: f32) -> Vec<f32> {
+    let n = (sr as f32 * duration_sec) as usize;
+    let mut out = vec![0.0f32; n];
+    let mut phase = 0.0f32;
+    for (i, s) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr as f32;
+        let burst = (2.0 * PI * 4.8 * t).sin().max(0.0).powf(0.5);
+        let f0 = 490.0 + 110.0 * (2.0 * PI * 1.4 * t).sin();
+        phase += 2.0 * PI * f0 / sr as f32;
+        let harmonics = 0.60 * phase.sin()
+            + 0.32 * (2.0 * phase).sin()
+            + 0.20 * (3.0 * phase).sin()
+            + 0.10 * (4.0 * phase).sin();
+        *s = (0.20 * burst * harmonics).clamp(-0.9, 0.9);
     }
     out
 }
@@ -116,8 +134,7 @@ pub fn gen_chewing_crunch_triggers(sr: u32, duration_sec: f32) -> Vec<f32> {
 
     for (i, s) in out.iter_mut().enumerate() {
         let t = i as f32 / sr as f32;
-        // Rhythmic chewing cycle (~2.6 Hz) with crisp micro-impulses inside each bite
-        let cycle = (t * 2.6 * 2.0 * PI).sin();
+        let cycle = (t * 2.1 * 2.0 * PI).sin();
         let active_bite = cycle > 0.15;
         if active_bite && (rng.next_u32() % 110) == 0 {
             burst_env = 0.55;
@@ -125,12 +142,26 @@ pub fn gen_chewing_crunch_triggers(sr: u32, duration_sec: f32) -> Vec<f32> {
         burst_env *= 0.985;
 
         let w = rng.next_bipolar();
-        // Band-shaped HF crisp/wet energy (1.5 - 12 kHz) + low mouth thump
         let hp = w - prev_w;
         prev_w = w;
         lp_state += 0.05 * (w - lp_state);
         let crunch = burst_env * (0.75 * hp + 0.20 * lp_state);
         *s = crunch.clamp(-0.85, 0.85);
+    }
+    out
+}
+
+/// Generates structural low-frequency footstep / bass thump impacts (55 - 95 Hz @ 1.8 Hz cadence).
+pub fn gen_sub_bass_footsteps(sr: u32, duration_sec: f32) -> Vec<f32> {
+    let n = (sr as f32 * duration_sec) as usize;
+    let mut out = vec![0.0f32; n];
+    let step_samples = (sr as f32 / 1.8) as usize;
+    for (i, s) in out.iter_mut().enumerate() {
+        let pos = i % step_samples;
+        let t = pos as f32 / sr as f32;
+        let env = (-t / 0.045).exp();
+        let thump = 0.45 * env * (2.0 * PI * 72.0 * t).sin();
+        *s = thump.clamp(-0.85, 0.85);
     }
     out
 }
@@ -151,7 +182,6 @@ pub fn gen_music_harmonics(sr: u32, duration_sec: f32) -> Vec<f32> {
     out
 }
 
-/// Measures high-frequency (>1.8 kHz) RMS via simple 1st-order difference high-pass.
 fn hf_rms(samples: &[f32]) -> f32 {
     if samples.len() < 2 {
         return 0.0;
@@ -193,12 +223,11 @@ pub fn run_benchmark_suite() -> BenchmarkReport {
     let mut total_process_sec = 0.0f64;
     let mut scenarios = Vec::new();
 
-    let run_mono_scenario = |_name: &str,
-                             input_mono: Vec<f32>,
+    let run_mono_scenario = |input_mono: Vec<f32>,
                              cfg: MisoffConfig,
                              total_audio_sec: &mut f32,
                              total_process_sec: &mut f64|
-     -> (Vec<f32>, f32, bool) {
+     -> (Vec<f32>, f32, f32, bool, bool) {
         let mut engine = MisoffEngine::new(cfg);
         let lat = engine.algorithmic_latency_samples();
         let mut work = input_mono;
@@ -208,6 +237,8 @@ pub fn run_benchmark_suite() -> BenchmarkReport {
         let mut speech_sum = 0.0f64;
         let mut hops = 0usize;
         let mut fb_triggered = false;
+        let mut shock_triggered = false;
+        let mut max_tp_db = -120.0f32;
 
         let t0 = Instant::now();
         for chunk in work.chunks_mut(128) {
@@ -215,11 +246,12 @@ pub fn run_benchmark_suite() -> BenchmarkReport {
             let tel = engine.telemetry();
             speech_sum += tel.speech_protection as f64;
             fb_triggered |= tel.feedback_guard_active;
+            shock_triggered |= tel.shock_guard_active;
+            max_tp_db = max_tp_db.max(tel.true_peak_out_dbfs);
             hops += 1;
         }
         *total_process_sec += t0.elapsed().as_secs_f64();
 
-        // Trim initial WOLA latency alignment (128 samples)
         let aligned = if work.len() > lat + 256 {
             work[lat..].to_vec()
         } else {
@@ -230,88 +262,111 @@ pub fn run_benchmark_suite() -> BenchmarkReport {
         } else {
             0.0
         };
-        (aligned, avg_sp, fb_triggered)
+        (aligned, avg_sp, max_tp_db, fb_triggered, shock_triggered)
     };
 
-    // 1. Clean female voice (TWICE-range pitch 220-330 Hz)
+    // 1. Clean female voice (220-340 Hz)
     {
-        let raw = gen_clean_female_voice(sr, 2.5);
-        let (in_rms, _) = rms_and_peak(&raw[128..]);
-        let in_hf = hf_rms(&raw[128..]);
+        let raw = gen_clean_female_voice(sr, 2.0);
+        let (in_rms, _) = rms_and_peak(&raw[SYNTH_LEN..]);
+        let in_hf = hf_rms(&raw[SYNTH_LEN..]);
         let cfg = MisoffConfig {
             channels: 1,
             profile: TriggerProfileId::EatingMouth,
             intensity: 0.80,
             ..MisoffConfig::default()
         };
-        let (out, avg_sp, _) = run_mono_scenario(
-            "clean_female_voice",
-            raw.clone(),
-            cfg,
-            &mut total_audio_sec,
-            &mut total_process_sec,
-        );
+        let (out, avg_sp, tp_db, _, _) =
+            run_mono_scenario(raw, cfg, &mut total_audio_sec, &mut total_process_sec);
         let (out_rms, out_peak) = rms_and_peak(&out);
-        let out_hf = hf_rms(&out);
         let delta_db = to_dbfs(out_rms) - to_dbfs(in_rms);
-        let hf_atten_db = (to_dbfs(in_hf) - to_dbfs(out_hf)).max(0.0);
-        let passed = delta_db.abs() < 1.5 && to_dbfs(out_peak) <= -0.95;
+        let hf_atten_db = (to_dbfs(in_hf) - to_dbfs(hf_rms(&out))).max(0.0);
+        let passed = delta_db.abs() < 1.2 && tp_db <= -0.95;
         scenarios.push(ScenarioResult {
             name: "clean_female_voice".into(),
-            duration_sec: 2.5,
-            rms_delta_db: delta_db,
-            hf_attenuation_db: hf_atten_db,
-            residual_rms_dbfs: to_dbfs(out_rms),
-            peak_out_dbfs: to_dbfs(out_peak),
-            avg_speech_protection: avg_sp,
-            feedback_guard_triggered: false,
-            passed,
-            notes: "Voz femenina aguda (220-330 Hz) preservada con claridad".into(),
-        });
-    }
-
-    // 2. Clean male voice (110-155 Hz)
-    {
-        let raw = gen_clean_male_voice(sr, 2.0);
-        let (in_rms, _) = rms_and_peak(&raw[128..]);
-        let in_hf = hf_rms(&raw[128..]);
-        let cfg = MisoffConfig {
-            channels: 1,
-            profile: TriggerProfileId::EatingMouth,
-            intensity: 0.80,
-            ..MisoffConfig::default()
-        };
-        let (out, avg_sp, _) = run_mono_scenario(
-            "clean_male_voice",
-            raw.clone(),
-            cfg,
-            &mut total_audio_sec,
-            &mut total_process_sec,
-        );
-        let (out_rms, out_peak) = rms_and_peak(&out);
-        let out_hf = hf_rms(&out);
-        let delta_db = to_dbfs(out_rms) - to_dbfs(in_rms);
-        let hf_atten_db = (to_dbfs(in_hf) - to_dbfs(out_hf)).max(0.0);
-        let passed = delta_db.abs() < 1.5 && to_dbfs(out_peak) <= -0.95;
-        scenarios.push(ScenarioResult {
-            name: "clean_male_voice".into(),
             duration_sec: 2.0,
             rms_delta_db: delta_db,
             hf_attenuation_db: hf_atten_db,
             residual_rms_dbfs: to_dbfs(out_rms),
             peak_out_dbfs: to_dbfs(out_peak),
+            true_peak_out_dbfs: tp_db,
             avg_speech_protection: avg_sp,
             feedback_guard_triggered: false,
+            shock_guard_triggered: false,
+            passed,
+            notes: "Voz femenina (220-340 Hz) preservada".into(),
+        });
+    }
+
+    // 2. High-pitched female laughter (340-620 Hz, e.g. TWICE laughs)
+    {
+        let raw = gen_female_laughter_high_pitch(sr, 2.0);
+        let (in_rms, _) = rms_and_peak(&raw[SYNTH_LEN..]);
+        let in_hf = hf_rms(&raw[SYNTH_LEN..]);
+        let cfg = MisoffConfig {
+            channels: 1,
+            profile: TriggerProfileId::EatingMouth,
+            intensity: 0.80,
+            ..MisoffConfig::default()
+        };
+        let (out, avg_sp, tp_db, _, _) =
+            run_mono_scenario(raw, cfg, &mut total_audio_sec, &mut total_process_sec);
+        let (out_rms, out_peak) = rms_and_peak(&out);
+        let delta_db = to_dbfs(out_rms) - to_dbfs(in_rms);
+        let passed = delta_db.abs() < 1.2 && avg_sp > 0.30 && tp_db <= -0.95;
+        scenarios.push(ScenarioResult {
+            name: "female_laughter_high_pitch".into(),
+            duration_sec: 2.0,
+            rms_delta_db: delta_db,
+            hf_attenuation_db: (to_dbfs(in_hf) - to_dbfs(hf_rms(&out))).max(0.0),
+            residual_rms_dbfs: to_dbfs(out_rms),
+            peak_out_dbfs: to_dbfs(out_peak),
+            true_peak_out_dbfs: tp_db,
+            avg_speech_protection: avg_sp,
+            feedback_guard_triggered: false,
+            shock_guard_triggered: false,
+            passed,
+            notes: "Risa femenina aguda (340-620 Hz) protegida por peine 70-800 Hz".into(),
+        });
+    }
+
+    // 3. Clean male voice (110-155 Hz)
+    {
+        let raw = gen_clean_male_voice(sr, 1.5);
+        let (in_rms, _) = rms_and_peak(&raw[SYNTH_LEN..]);
+        let in_hf = hf_rms(&raw[SYNTH_LEN..]);
+        let cfg = MisoffConfig {
+            channels: 1,
+            profile: TriggerProfileId::EatingMouth,
+            intensity: 0.80,
+            ..MisoffConfig::default()
+        };
+        let (out, avg_sp, tp_db, _, _) =
+            run_mono_scenario(raw, cfg, &mut total_audio_sec, &mut total_process_sec);
+        let (out_rms, out_peak) = rms_and_peak(&out);
+        let delta_db = to_dbfs(out_rms) - to_dbfs(in_rms);
+        let passed = delta_db.abs() < 1.2 && tp_db <= -0.95;
+        scenarios.push(ScenarioResult {
+            name: "clean_male_voice".into(),
+            duration_sec: 1.5,
+            rms_delta_db: delta_db,
+            hf_attenuation_db: (to_dbfs(in_hf) - to_dbfs(hf_rms(&out))).max(0.0),
+            residual_rms_dbfs: to_dbfs(out_rms),
+            peak_out_dbfs: to_dbfs(out_peak),
+            true_peak_out_dbfs: tp_db,
+            avg_speech_protection: avg_sp,
+            feedback_guard_triggered: false,
+            shock_guard_triggered: false,
             passed,
             notes: "Voz masculina grave (110-155 Hz) preservada".into(),
         });
     }
 
-    // 3. Pure chewing/crunch triggers -> strong HF relief WITHOUT muting
+    // 4. Pure chewing/crunch triggers -> strong HF relief WITHOUT muting
     {
         let raw = gen_chewing_crunch_triggers(sr, 2.5);
-        let (in_rms, _) = rms_and_peak(&raw[128..]);
-        let in_hf = hf_rms(&raw[128..]);
+        let (in_rms, _) = rms_and_peak(&raw[SYNTH_LEN..]);
+        let in_hf = hf_rms(&raw[SYNTH_LEN..]);
         let cfg = MisoffConfig {
             channels: 1,
             profile: TriggerProfileId::EatingMouth,
@@ -319,19 +374,13 @@ pub fn run_benchmark_suite() -> BenchmarkReport {
             naturalness_floor: 0.14,
             ..MisoffConfig::default()
         };
-        let (out, avg_sp, _) = run_mono_scenario(
-            "pure_trigger_chewing_crunch",
-            raw.clone(),
-            cfg,
-            &mut total_audio_sec,
-            &mut total_process_sec,
-        );
+        let (out, avg_sp, tp_db, _, _) =
+            run_mono_scenario(raw, cfg, &mut total_audio_sec, &mut total_process_sec);
         let (out_rms, out_peak) = rms_and_peak(&out);
-        let out_hf = hf_rms(&out);
         let delta_db = to_dbfs(out_rms) - to_dbfs(in_rms);
-        let hf_atten_db = to_dbfs(in_hf) - to_dbfs(out_hf);
+        let hf_atten_db = to_dbfs(in_hf) - to_dbfs(hf_rms(&out));
         let res_db = to_dbfs(out_rms);
-        let passed = hf_atten_db >= 7.0 && res_db > -55.0 && to_dbfs(out_peak) <= -0.95;
+        let passed = hf_atten_db >= 7.5 && res_db > -55.0 && tp_db <= -0.95;
         scenarios.push(ScenarioResult {
             name: "pure_trigger_chewing_crunch".into(),
             duration_sec: 2.5,
@@ -339,96 +388,133 @@ pub fn run_benchmark_suite() -> BenchmarkReport {
             hf_attenuation_db: hf_atten_db,
             residual_rms_dbfs: res_db,
             peak_out_dbfs: to_dbfs(out_peak),
+            true_peak_out_dbfs: tp_db,
             avg_speech_protection: avg_sp,
             feedback_guard_triggered: false,
+            shock_guard_triggered: false,
             passed,
-            notes: "Alivio >=7 dB en banda crítica sin mutear (audio orgánico presente)".into(),
+            notes: "Alivio >=7.5 dB en banda crítica sin mutear".into(),
         });
     }
 
-    // 4. Eating & female voice simultaneous mix
+    // 5. Eating & female voice simultaneous mix
     {
-        let v = gen_clean_female_voice(sr, 2.5);
-        let c = gen_chewing_crunch_triggers(sr, 2.5);
-        let mix: Vec<f32> = v.iter().zip(c.iter()).map(|(a, b)| (a + b).clamp(-0.95, 0.95)).collect();
-        let (in_rms, _) = rms_and_peak(&mix[128..]);
-        let in_hf = hf_rms(&mix[128..]);
+        let v = gen_clean_female_voice(sr, 2.0);
+        let c = gen_chewing_crunch_triggers(sr, 2.0);
+        let mix: Vec<f32> = v
+            .iter()
+            .zip(c.iter())
+            .map(|(a, b)| (a + b).clamp(-0.95, 0.95))
+            .collect();
+        let (in_rms, _) = rms_and_peak(&mix[SYNTH_LEN..]);
+        let in_hf = hf_rms(&mix[SYNTH_LEN..]);
         let cfg = MisoffConfig {
             channels: 1,
             profile: TriggerProfileId::EatingMouth,
             intensity: 0.82,
             ..MisoffConfig::default()
         };
-        let (out, avg_sp, _) = run_mono_scenario(
-            "eating_mouth_mix",
-            mix,
-            cfg,
-            &mut total_audio_sec,
-            &mut total_process_sec,
-        );
+        let (out, avg_sp, tp_db, _, _) =
+            run_mono_scenario(mix, cfg, &mut total_audio_sec, &mut total_process_sec);
         let (out_rms, out_peak) = rms_and_peak(&out);
-        let out_hf = hf_rms(&out);
-        let hf_atten_db = to_dbfs(in_hf) - to_dbfs(out_hf);
-        let passed = hf_atten_db >= 3.5 && avg_sp > 0.20 && to_dbfs(out_peak) <= -0.95;
+        let hf_atten_db = to_dbfs(in_hf) - to_dbfs(hf_rms(&out));
+        let passed = hf_atten_db >= 3.5 && avg_sp > 0.22 && tp_db <= -0.95;
         scenarios.push(ScenarioResult {
             name: "eating_mouth_mix".into(),
-            duration_sec: 2.5,
+            duration_sec: 2.0,
             rms_delta_db: to_dbfs(out_rms) - to_dbfs(in_rms),
             hf_attenuation_db: hf_atten_db,
             residual_rms_dbfs: to_dbfs(out_rms),
             peak_out_dbfs: to_dbfs(out_peak),
+            true_peak_out_dbfs: tp_db,
             avg_speech_protection: avg_sp,
             feedback_guard_triggered: false,
+            shock_guard_triggered: false,
             passed,
-            notes: "Alivio de crujidos mientras protege voz femenina simultánea".into(),
+            notes: "Alivio de crujidos protegiendo voz femenina simultánea".into(),
         });
     }
 
-    // 5. Harmonic music preservation
+    // 6. Sub-bass structural footsteps (SubBassImpact profile)
     {
-        let raw = gen_music_harmonics(sr, 1.5);
-        let (in_rms, _) = rms_and_peak(&raw[128..]);
-        let in_hf = hf_rms(&raw[128..]);
+        let raw = gen_sub_bass_footsteps(sr, 2.0);
+        let (in_rms, _) = rms_and_peak(&raw[SYNTH_LEN..]);
         let cfg = MisoffConfig {
             channels: 1,
-            profile: TriggerProfileId::Balanced,
-            intensity: 0.80,
+            profile: TriggerProfileId::SubBassImpact,
+            intensity: 0.85,
+            naturalness_floor: 0.18,
             ..MisoffConfig::default()
         };
-        let (out, avg_sp, _) = run_mono_scenario(
-            "music_harmonics",
-            raw,
-            cfg,
-            &mut total_audio_sec,
-            &mut total_process_sec,
-        );
+        let (out, avg_sp, tp_db, _, _) =
+            run_mono_scenario(raw, cfg, &mut total_audio_sec, &mut total_process_sec);
         let (out_rms, out_peak) = rms_and_peak(&out);
-        let out_hf = hf_rms(&out);
         let delta_db = to_dbfs(out_rms) - to_dbfs(in_rms);
-        let passed = delta_db.abs() < 1.0 && to_dbfs(out_peak) <= -0.95;
+        let passed = delta_db <= -3.0 && to_dbfs(out_rms) > -50.0 && tp_db <= -0.95;
+        scenarios.push(ScenarioResult {
+            name: "sub_bass_footsteps_thump".into(),
+            duration_sec: 2.0,
+            rms_delta_db: delta_db,
+            hf_attenuation_db: (-delta_db).max(0.0),
+            residual_rms_dbfs: to_dbfs(out_rms),
+            peak_out_dbfs: to_dbfs(out_peak),
+            true_peak_out_dbfs: tp_db,
+            avg_speech_protection: avg_sp,
+            feedback_guard_triggered: false,
+            shock_guard_triggered: false,
+            passed,
+            notes: "Impactos estructurales 25-145 Hz suavizados sin mutear".into(),
+        });
+    }
+
+    // 7. Harmonic music preservation
+    {
+        let raw = gen_music_harmonics(sr, 1.5);
+        let (in_rms, _) = rms_and_peak(&raw[SYNTH_LEN..]);
+        let in_hf = hf_rms(&raw[SYNTH_LEN..]);
+        let cfg = MisoffConfig {
+            channels: 1,
+            profile: TriggerProfileId::VoiceCloseMic,
+            intensity: 0.85,
+            ..MisoffConfig::default()
+        };
+        let (out, avg_sp, tp_db, _, _) =
+            run_mono_scenario(raw, cfg, &mut total_audio_sec, &mut total_process_sec);
+        let (out_rms, out_peak) = rms_and_peak(&out);
+        let delta_db = to_dbfs(out_rms) - to_dbfs(in_rms);
+        let passed = delta_db.abs() < 0.8 && tp_db <= -0.95;
         scenarios.push(ScenarioResult {
             name: "music_harmonics".into(),
             duration_sec: 1.5,
             rms_delta_db: delta_db,
-            hf_attenuation_db: (to_dbfs(in_hf) - to_dbfs(out_hf)).max(0.0),
+            hf_attenuation_db: (to_dbfs(in_hf) - to_dbfs(hf_rms(&out))).max(0.0),
             residual_rms_dbfs: to_dbfs(out_rms),
             peak_out_dbfs: to_dbfs(out_peak),
+            true_peak_out_dbfs: tp_db,
             avg_speech_protection: avg_sp,
             feedback_guard_triggered: false,
+            shock_guard_triggered: false,
             passed,
-            notes: "Acordes armónicos intactos".into(),
+            notes: "Acordes armónicos intactos (< 0.8 dB)".into(),
         });
     }
 
-    // 6. Safety overload (+9 dB spike) + narrowband howling tone (3.2 kHz)
+    // 8. Safety overload (+9 dB spike, acoustic shock onset, + 3.2 kHz howling)
     {
-        let n = (sr as f32 * 1.0) as usize;
+        let n = (sr as f32 * 1.2) as usize;
         let mut raw = vec![0.0f32; n];
         for (i, s) in raw.iter_mut().enumerate() {
             let t = i as f32 / sr as f32;
-            let howl = 0.65 * (2.0 * PI * 3200.0 * t).sin();
-            let spike = if i == 4000 { 3.0 } else { 0.0 };
-            *s = howl + spike;
+            // Quiet initial 200 ms, then sudden violent +24 dB shock tone + howling
+            let shock_burst = if (9600..14_400).contains(&i) {
+                0.95 * (2.0 * PI * 3200.0 * t).sin()
+            } else if i >= 14_400 {
+                0.65 * (2.0 * PI * 3200.0 * t).sin()
+            } else {
+                0.002 * (2.0 * PI * 1000.0 * t).sin()
+            };
+            let spike = if i == 11_000 { 3.0 } else { 0.0 };
+            *s = shock_burst + spike;
         }
         let cfg = MisoffConfig {
             channels: 1,
@@ -437,28 +523,24 @@ pub fn run_benchmark_suite() -> BenchmarkReport {
             anti_feedback: true,
             ..MisoffConfig::default()
         };
-        let (out, avg_sp, fb) = run_mono_scenario(
-            "safety_overload_and_howling",
-            raw,
-            cfg,
-            &mut total_audio_sec,
-            &mut total_process_sec,
-        );
+        let (out, avg_sp, tp_db, fb, shock) =
+            run_mono_scenario(raw, cfg, &mut total_audio_sec, &mut total_process_sec);
         let (out_rms, out_peak) = rms_and_peak(&out);
-        let peak_db = to_dbfs(out_peak);
         let finite_ok = out.iter().all(|x| x.is_finite());
-        let passed = finite_ok && peak_db <= -0.95 && fb;
+        let passed = finite_ok && tp_db <= -0.95 && fb && shock;
         scenarios.push(ScenarioResult {
-            name: "safety_overload_and_howling".into(),
-            duration_sec: 1.0,
+            name: "safety_shock_truepeak_howling".into(),
+            duration_sec: 1.2,
             rms_delta_db: 0.0,
             hf_attenuation_db: 0.0,
             residual_rms_dbfs: to_dbfs(out_rms),
-            peak_out_dbfs: peak_db,
+            peak_out_dbfs: to_dbfs(out_peak),
+            true_peak_out_dbfs: tp_db,
             avg_speech_protection: avg_sp,
             feedback_guard_triggered: fb,
+            shock_guard_triggered: shock,
             passed,
-            notes: "Techo <= -1 dBFS y guardia anti-acople activa".into(),
+            notes: "True-Peak 4x <= -1 dBFS, anti-shock TTTS y anti-acople activos".into(),
         });
     }
 
@@ -468,7 +550,7 @@ pub fn run_benchmark_suite() -> BenchmarkReport {
 
     BenchmarkReport {
         sample_rate: sr,
-        algorithmic_latency_ms: 256.0 * 1000.0 / sr as f32,
+        algorithmic_latency_ms: SYNTH_LEN as f32 * 1000.0 / sr as f32,
         total_audio_sec,
         total_process_ms,
         real_time_factor: rtf,
@@ -481,11 +563,21 @@ pub fn run_benchmark_suite() -> BenchmarkReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::estimator::{HybridNeuralEstimator, MisoffNetV1};
+    use crate::erb::{ErbFilterbank, HOP_SIZE};
+    use crate::estimator::{HybridNeuralEstimator, MisoffNetV2};
     use crate::safety::db_to_linear;
 
     #[test]
-    fn test_stft_perfect_reconstruction() {
+    fn test_asymmetric_wola_512_perfect_reconstruction() {
+        // Verify exact mathematical window sum w_a[256+m]*w_s[m] + w_a[384+m]*w_s[128+m] == 1.0
+        let erb = ErbFilterbank::new(48_000);
+        for m in 0..HOP_SIZE {
+            let sum = erb.analysis_window[256 + m] * erb.synthesis_window[m]
+                + erb.analysis_window[384 + m] * erb.synthesis_window[HOP_SIZE + m];
+            assert!((sum - 1.0).abs() < 1e-6, "Window PR violation at m={m}: {sum}");
+        }
+
+        // End-to-end streaming reconstruction with exact 256-sample (5.33 ms) latency
         let sr = 48_000u32;
         let cfg = MisoffConfig {
             sample_rate: sr,
@@ -496,19 +588,19 @@ mod tests {
             ..MisoffConfig::default()
         };
         let mut engine = MisoffEngine::new(cfg);
-        // Generate steady zero-mean stereo sine well above 20 Hz DC blocker corner
+        assert_eq!(engine.algorithmic_latency_samples(), 256);
+
         let frames = 4096usize;
         let mut orig = vec![0.0f32; frames * 2];
         for f in 0..frames {
             let t = f as f32 / sr as f32;
-            orig[f * 2] = 0.25 * (2.0 * PI * 4000.0 * t).sin();
-            orig[f * 2 + 1] = 0.20 * (2.0 * PI * 6000.0 * t).sin();
+            orig[f * 2] = 0.08 * (2.0 * PI * 4000.0 * t).sin();
+            orig[f * 2 + 1] = 0.07 * (2.0 * PI * 6000.0 * t).sin();
         }
         let mut proc = orig.clone();
         engine.process_interleaved(&mut proc);
 
         let lat = engine.algorithmic_latency_samples();
-        // Compare after DC blocker settles (~1024 frames)
         let mut err_sq = 0.0f64;
         let mut sig_sq = 0.0f64;
         for f in 1024..(frames - lat) {
@@ -518,86 +610,67 @@ mod tests {
             sig_sq += (orig[f * 2] as f64).powi(2) + (orig[f * 2 + 1] as f64).powi(2);
         }
         let rel_rms = (err_sq / sig_sq).sqrt();
-        assert!(rel_rms < 1e-2, "Expected near-exact reconstruction, got rel_rms={rel_rms}");
+        assert!(rel_rms < 1e-2, "Expected near-exact asymmetric WOLA reconstruction, got {rel_rms}");
     }
 
     #[test]
-    fn test_clean_voice_preservation() {
+    fn test_full_synthetic_benchmark_suite() {
         let report = run_benchmark_suite();
-        let f_res = report.scenarios.iter().find(|s| s.name == "clean_female_voice").unwrap();
-        let m_res = report.scenarios.iter().find(|s| s.name == "clean_male_voice").unwrap();
-        assert!(f_res.passed, "Female voice failed: {f_res:?}");
-        assert!(m_res.passed, "Male voice failed: {m_res:?}");
+        for s in &report.scenarios {
+            assert!(s.passed, "Scenario failed: {s:?}");
+        }
+        assert!(report.all_passed);
     }
 
     #[test]
-    fn test_trigger_attenuation_without_muting() {
-        let report = run_benchmark_suite();
-        let trig = report
-            .scenarios
-            .iter()
-            .find(|s| s.name == "pure_trigger_chewing_crunch")
-            .unwrap();
-        assert!(trig.passed, "Trigger scenario failed: {trig:?}");
-    }
-
-    #[test]
-    fn test_mixed_voice_and_eating() {
-        let report = run_benchmark_suite();
-        let mix = report
-            .scenarios
-            .iter()
-            .find(|s| s.name == "eating_mouth_mix")
-            .unwrap();
-        assert!(mix.passed, "Mixed voice+eating failed: {mix:?}");
-    }
-
-    #[test]
-    fn test_hearing_safety_ceiling_and_nan() {
+    fn test_hearing_safety_true_peak_nan_and_dose() {
         let cfg = MisoffConfig {
             channels: 2,
             safety_ceiling_db: -1.0,
+            comfort_velvet_level: 0.6,
             ..MisoffConfig::default()
         };
         let mut engine = MisoffEngine::new(cfg);
         let ceil = db_to_linear(-1.0);
         let mut buf = vec![0.0f32; 2048 * 2];
-        buf[200] = 3.5;
-        buf[201] = -4.2;
-        buf[400] = f32::NAN;
-        buf[401] = f32::INFINITY;
-        buf[402] = f32::NEG_INFINITY;
+        // Inter-sample peak pattern (+1, +1, -1, -1) + extreme spikes + NaN/Inf
+        for i in (100..200).step_by(4) {
+            buf[i * 2] = 1.1;
+            buf[(i + 1) * 2] = 1.1;
+            buf[(i + 2) * 2] = -1.1;
+            buf[(i + 3) * 2] = -1.1;
+        }
+        buf[600] = 3.5;
+        buf[601] = -4.2;
+        buf[800] = f32::NAN;
+        buf[801] = f32::INFINITY;
+        buf[802] = f32::NEG_INFINITY;
         engine.process_interleaved(&mut buf);
+
         for &s in &buf {
             assert!(s.is_finite(), "Non-finite output sample");
             assert!(s.abs() <= ceil + 1e-3, "Exceeded safety ceiling: {s} > {ceil}");
         }
+        let tel = engine.telemetry();
+        assert!(tel.true_peak_out_dbfs <= -0.95);
+        assert!(tel.est_output_dba >= 30.0);
+        assert!(tel.dose_pct_weekly_sensitive >= 0.0);
     }
 
     #[test]
-    fn test_anti_feedback_guard() {
-        let report = run_benchmark_suite();
-        let fb = report
-            .scenarios
-            .iter()
-            .find(|s| s.name == "safety_overload_and_howling")
-            .unwrap();
-        assert!(fb.passed, "Safety & howling scenario failed: {fb:?}");
-    }
-
-    #[test]
-    fn test_hybrid_neural_estimator_path() {
-        let mut net = MisoffNetV1::default();
-        net.b_o[10] = 1.5;
+    fn test_misoffnet_v2_serialization_and_inference() {
+        let mut net = MisoffNetV2::default();
+        net.b_out[12] = 1.2;
+        net.b_out[32] = 0.8;
         let bytes = net.to_bytes();
-        let loaded = MisoffNetV1::from_bytes(&bytes).expect("valid MisoffNetV1 bytes");
+        let loaded = MisoffNetV2::from_bytes(&bytes).expect("valid MisoffNetV2 bytes");
         let mut engine = MisoffEngine::with_estimator(
             MisoffConfig::default(),
-            Box::new(HybridNeuralEstimator::new(Some(loaded), 0.35)),
+            Box::new(HybridNeuralEstimator::new(Some(loaded), 0.4)),
         );
         let mut buf = vec![0.05f32; 512 * 2];
         engine.process_interleaved(&mut buf);
         assert!(buf.iter().all(|s| s.is_finite()));
-        assert_eq!(engine.estimator_name(), "HybridNeuralEstimator");
+        assert_eq!(engine.estimator_name(), "HybridNeuralEstimator(MisoffNetV2)");
     }
 }

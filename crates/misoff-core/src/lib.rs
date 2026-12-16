@@ -15,14 +15,14 @@ use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 use serde::Serialize;
 
-use erb::{ErbFilterbank, FFT_SIZE, HOP_SIZE, NUM_BINS, NUM_ERB_BANDS};
+use erb::{ErbFilterbank, FFT_SIZE, HOP_SIZE, NUM_BINS, NUM_ERB_BANDS, SYNTH_LEN};
 use estimator::{PsychoacousticEstimator, TriggerEstimator};
 use features::{FeatureExtractor, FrameFeatures};
 use profile::{MisoffConfig, TriggerProfile};
 use safety::HearingSafetyChain;
 use suppressor::SelectiveSuppressor;
 
-pub use estimator::{HybridNeuralEstimator, MisoffNetV1};
+pub use estimator::{HybridNeuralEstimator, MisoffNetV2};
 pub use profile::TriggerProfileId;
 pub use synth_bench::{run_benchmark_suite, BenchmarkReport, ScenarioResult};
 
@@ -31,20 +31,28 @@ pub use synth_bench::{run_benchmark_suite, BenchmarkReport, ScenarioResult};
 pub struct TelemetrySnapshot {
     /// Current trigger activity in [0.0, 1.0].
     pub trigger_activity: f32,
-    /// Current average attenuation in critical high-frequency bands (dB >= 0).
+    /// Current average attenuation in active critical bands (dB >= 0).
     pub attenuation_db: f32,
     /// Speech & harmonic protection level in [0.0, 1.0].
     pub speech_protection: f32,
-    /// True when the hearing-safety ceiling limiter engaged in the latest hop.
+    /// True when the hearing-safety True-Peak ceiling limiter engaged in the latest hop.
     pub safety_limiting: bool,
+    /// True when the Acoustic Shock / TTTS slew-rate guard damped a violent onset.
+    pub shock_guard_active: bool,
     /// True when the narrowband anti-feedback guard detected and notched howling.
     pub feedback_guard_active: bool,
-    /// Algorithmic delay of the STFT WOLA engine in milliseconds.
+    /// Algorithmic delay of the asymmetric WOLA engine in milliseconds (5.33 ms @ 48 kHz).
     pub algorithmic_latency_ms: f32,
     /// Processing time of the latest 128-sample hop in microseconds.
     pub last_hop_us: f32,
-    /// Peak output level of the latest hop in dBFS.
+    /// Sample peak output level of the latest hop in dBFS.
     pub peak_out_dbfs: f32,
+    /// 4x oversampled True-Peak output level (ITU-R BS.1770-4) in dBFS.
+    pub true_peak_out_dbfs: f32,
+    /// Estimated A-weighted output level (nominal 94 dBA = 0 dBFS consumer headset reference).
+    pub est_output_dba: f32,
+    /// Cumulative WHO-ITU-T H.870 sensitive weekly sound dose percentage (0.4 Pa^2*h = 100%).
+    pub dose_pct_weekly_sensitive: f32,
 }
 
 /// Core causal real-time DSP engine. Zero heap allocations inside `process_interleaved`.
@@ -60,7 +68,7 @@ pub struct MisoffEngine {
     fft_fwd: Arc<dyn Fft<f32>>,
     fft_inv: Arc<dyn Fft<f32>>,
     fft_scratch: Vec<Complex<f32>>,
-    // Pre-allocated hop & WOLA buffers
+    // Pre-allocated hop & asymmetric 512/128 WOLA buffers
     in_ring_l: [f32; HOP_SIZE],
     in_ring_r: [f32; HOP_SIZE],
     out_ring_l: [f32; HOP_SIZE],
@@ -68,12 +76,13 @@ pub struct MisoffEngine {
     ring_pos: usize,
     hist_l: [f32; FFT_SIZE],
     hist_r: [f32; FFT_SIZE],
-    ola_l: [f32; FFT_SIZE],
-    ola_r: [f32; FFT_SIZE],
+    ola_l: [f32; SYNTH_LEN],
+    ola_r: [f32; SYNTH_LEN],
     spec_l: [Complex<f32>; FFT_SIZE],
     spec_r: [Complex<f32>; FFT_SIZE],
     mag_sq: [f32; NUM_BINS],
     band_triggers: [f32; NUM_ERB_BANDS],
+    band_gains_est: [f32; NUM_ERB_BANDS],
     bin_gains_work: [f32; NUM_BINS],
     mono_hop: [f32; HOP_SIZE],
     out_hop_l: [f32; HOP_SIZE],
@@ -84,6 +93,18 @@ pub struct MisoffEngine {
 impl MisoffEngine {
     pub fn new(config: MisoffConfig) -> Self {
         Self::with_estimator(config, Box::new(PsychoacousticEstimator::new()))
+    }
+
+    pub fn with_neural_bytes(
+        config: MisoffConfig,
+        model_bytes: &[u8],
+        blend_alpha: f32,
+    ) -> Option<Self> {
+        let net = MisoffNetV2::from_bytes(model_bytes)?;
+        Some(Self::with_estimator(
+            config,
+            Box::new(HybridNeuralEstimator::new(Some(net), blend_alpha)),
+        ))
     }
 
     pub fn with_estimator(config: MisoffConfig, estimator: Box<dyn TriggerEstimator>) -> Self {
@@ -101,7 +122,7 @@ impl MisoffEngine {
             .get_inplace_scratch_len()
             .max(fft_inv.get_inplace_scratch_len());
 
-        let algorithmic_latency_ms = FFT_SIZE as f32 * 1000.0 / cfg.sample_rate as f32;
+        let algorithmic_latency_ms = SYNTH_LEN as f32 * 1000.0 / cfg.sample_rate as f32;
 
         Self {
             config: cfg,
@@ -122,12 +143,13 @@ impl MisoffEngine {
             ring_pos: 0,
             hist_l: [0.0; FFT_SIZE],
             hist_r: [0.0; FFT_SIZE],
-            ola_l: [0.0; FFT_SIZE],
-            ola_r: [0.0; FFT_SIZE],
+            ola_l: [0.0; SYNTH_LEN],
+            ola_r: [0.0; SYNTH_LEN],
             spec_l: [Complex::new(0.0, 0.0); FFT_SIZE],
             spec_r: [Complex::new(0.0, 0.0); FFT_SIZE],
             mag_sq: [0.0; NUM_BINS],
             band_triggers: [0.0; NUM_ERB_BANDS],
+            band_gains_est: [1.0; NUM_ERB_BANDS],
             bin_gains_work: [1.0; NUM_BINS],
             mono_hop: [0.0; HOP_SIZE],
             out_hop_l: [0.0; HOP_SIZE],
@@ -135,6 +157,8 @@ impl MisoffEngine {
             telemetry: TelemetrySnapshot {
                 algorithmic_latency_ms,
                 peak_out_dbfs: -100.0,
+                true_peak_out_dbfs: -100.0,
+                est_output_dba: 30.0,
                 ..TelemetrySnapshot::default()
             },
         }
@@ -147,7 +171,6 @@ impl MisoffEngine {
     /// Updates runtime parameters without allocating memory or resetting audio state.
     pub fn update_config(&mut self, next: MisoffConfig) {
         let mut cfg = next.sanitized();
-        // Keep structural sample_rate/channels fixed for active instance
         cfg.sample_rate = self.config.sample_rate;
         cfg.channels = self.config.channels;
         if cfg.profile != self.config.profile {
@@ -157,12 +180,14 @@ impl MisoffEngine {
         self.config = cfg;
     }
 
+    /// Exact streaming algorithmic latency in samples (256 samples = 5.33 ms @ 48 kHz)
+    /// despite using a 512-sample asymmetric analysis window for 2x spectral resolution.
     pub fn algorithmic_latency_samples(&self) -> usize {
-        FFT_SIZE
+        SYNTH_LEN
     }
 
     pub fn algorithmic_latency_ms(&self) -> f32 {
-        FFT_SIZE as f32 * 1000.0 / self.config.sample_rate as f32
+        SYNTH_LEN as f32 * 1000.0 / self.config.sample_rate as f32
     }
 
     pub fn telemetry(&self) -> TelemetrySnapshot {
@@ -190,7 +215,6 @@ impl MisoffEngine {
     }
 
     /// Processes interleaved mono or stereo audio in-place with zero heap allocations.
-    /// Supports arbitrary buffer sizes; internally operates on 128-sample hops.
     pub fn process_interleaved(&mut self, samples: &mut [f32]) {
         let ch = self.config.channels;
         let frame_count = samples.len() / ch;
@@ -219,13 +243,13 @@ impl MisoffEngine {
         let t0 = Instant::now();
         let ch = self.config.channels;
 
-        // 1. Shift 256-sample sliding frame and build coherent mono hop
+        // 1. Shift 512-sample asymmetric analysis frame and build coherent mono hop
         self.hist_l.copy_within(HOP_SIZE..FFT_SIZE, 0);
-        self.hist_l[HOP_SIZE..FFT_SIZE].copy_from_slice(&self.in_ring_l);
+        self.hist_l[FFT_SIZE - HOP_SIZE..FFT_SIZE].copy_from_slice(&self.in_ring_l);
 
         if ch == 2 {
             self.hist_r.copy_within(HOP_SIZE..FFT_SIZE, 0);
-            self.hist_r[HOP_SIZE..FFT_SIZE].copy_from_slice(&self.in_ring_r);
+            self.hist_r[FFT_SIZE - HOP_SIZE..FFT_SIZE].copy_from_slice(&self.in_ring_r);
             for i in 0..HOP_SIZE {
                 self.mono_hop[i] = 0.5 * (self.in_ring_l[i] + self.in_ring_r[i]);
             }
@@ -233,9 +257,9 @@ impl MisoffEngine {
             self.mono_hop.copy_from_slice(&self.in_ring_l);
         }
 
-        // 2. Windowed forward FFT (L and optionally R)
+        // 2. Asymmetric-windowed 512-point forward FFT (Δf = 93.75 Hz @ 48 kHz)
         for n in 0..FFT_SIZE {
-            let w = self.erb.window[n];
+            let w = self.erb.analysis_window[n];
             self.spec_l[n] = Complex::new(self.hist_l[n] * w, 0.0);
         }
         self.fft_fwd
@@ -243,13 +267,12 @@ impl MisoffEngine {
 
         if ch == 2 {
             for n in 0..FFT_SIZE {
-                let w = self.erb.window[n];
+                let w = self.erb.analysis_window[n];
                 self.spec_r[n] = Complex::new(self.hist_r[n] * w, 0.0);
             }
             self.fft_fwd
                 .process_with_scratch(&mut self.spec_r, &mut self.fft_scratch);
 
-            // Stereo-linked power spectrum: average L and R power + coherent mid power
             for k in 0..NUM_BINS {
                 let pl = self.spec_l[k].norm_sqr();
                 let pr = self.spec_r[k].norm_sqr();
@@ -262,7 +285,7 @@ impl MisoffEngine {
             }
         }
 
-        // 3. Causal feature extraction + trigger estimation
+        // 3. Causal feature extraction (32 ERB, 70-800 Hz voicing, tonal/transient, pre-detection)
         self.features_extractor.extract(
             &self.mono_hop,
             &self.mag_sq,
@@ -271,18 +294,21 @@ impl MisoffEngine {
         );
 
         let mut speech_protect = 0.0f32;
+        let mut transient_sting = 0.0f32;
         self.estimator.estimate(
             &self.features,
             &self.profile,
             &self.erb,
             &mut self.band_triggers,
             &mut speech_protect,
+            &mut transient_sting,
         );
 
-        // 4. Selective stereo-linked ERB gain computation + howling safety guard
+        // 4. Selective stereo-linked ERB + tonal/transient bin gains + howling safety guard
         let gains_ref = self.suppressor.compute_bin_gains(
             &self.band_triggers,
             &self.features.bin_tonality,
+            &self.features.bin_transient_ratio,
             speech_protect,
             &self.config,
             &self.profile,
@@ -297,7 +323,15 @@ impl MisoffEngine {
             &mut self.bin_gains_work,
         );
 
-        // 5. Apply gain with strict conjugate symmetry to preserve real time-domain signal
+        // Estimate band gains for H.870 A-weighted dose tracking
+        for b in 0..NUM_ERB_BANDS {
+            self.band_gains_est[b] = (1.0 - self.band_triggers[b] * self.config.intensity * 0.85)
+                .clamp(self.config.naturalness_floor, 1.0);
+        }
+        self.safety
+            .update_sound_dose(&self.features.band_energy, &self.band_gains_est, &self.erb);
+
+        // 5. Apply gain with strict conjugate symmetry to preserve real time-domain output
         self.spec_l[0] *= self.bin_gains_work[0];
         self.spec_l[FFT_SIZE / 2] *= self.bin_gains_work[FFT_SIZE / 2];
         for k in 1..(FFT_SIZE / 2) {
@@ -309,13 +343,16 @@ impl MisoffEngine {
         self.fft_inv
             .process_with_scratch(&mut self.spec_l, &mut self.fft_scratch);
 
+        // Asymmetric synthesis uses ONLY the recent 256 samples [256..512] -> 5.33 ms latency!
         let inv_n = 1.0 / FFT_SIZE as f32;
-        for n in 0..FFT_SIZE {
-            self.ola_l[n] += self.spec_l[n].re * inv_n * self.erb.window[n];
+        let synth_offset = FFT_SIZE - SYNTH_LEN; // 256
+        for m in 0..SYNTH_LEN {
+            self.ola_l[m] +=
+                self.spec_l[synth_offset + m].re * inv_n * self.erb.synthesis_window[m];
         }
         self.out_hop_l.copy_from_slice(&self.ola_l[0..HOP_SIZE]);
-        self.ola_l.copy_within(HOP_SIZE..FFT_SIZE, 0);
-        self.ola_l[HOP_SIZE..FFT_SIZE].fill(0.0);
+        self.ola_l.copy_within(HOP_SIZE..SYNTH_LEN, 0);
+        self.ola_l[HOP_SIZE..SYNTH_LEN].fill(0.0);
 
         if ch == 2 {
             self.spec_r[0] *= self.bin_gains_work[0];
@@ -327,23 +364,28 @@ impl MisoffEngine {
             }
             self.fft_inv
                 .process_with_scratch(&mut self.spec_r, &mut self.fft_scratch);
-            for n in 0..FFT_SIZE {
-                self.ola_r[n] += self.spec_r[n].re * inv_n * self.erb.window[n];
+            for m in 0..SYNTH_LEN {
+                self.ola_r[m] +=
+                    self.spec_r[synth_offset + m].re * inv_n * self.erb.synthesis_window[m];
             }
             self.out_hop_r.copy_from_slice(&self.ola_r[0..HOP_SIZE]);
-            self.ola_r.copy_within(HOP_SIZE..FFT_SIZE, 0);
-            self.ola_r[HOP_SIZE..FFT_SIZE].fill(0.0);
+            self.ola_r.copy_within(HOP_SIZE..SYNTH_LEN, 0);
+            self.ola_r[HOP_SIZE..SYNTH_LEN].fill(0.0);
         }
 
-        // 6. Zero-latency HF micro-transient softening + Hearing Safety Chain
+        // 6. Free 2.67 ms pre-detected HF transient softening + optional Adaptive Velvet Comfort
         self.suppressor.soften_hf_transients_hop(
             ch,
             &mut self.out_hop_l,
             &mut self.out_hop_r,
             self.features.impulse_score,
+            self.features.pre_impulse_score,
+            transient_sting,
             speech_protect,
             &self.config,
         );
+
+        // 7. Medical-grade Hearing Safety Chain (DC, Anti-Shock TTTS, 4x True-Peak ceiling)
         self.safety
             .process_hop(ch, &mut self.out_hop_l, &mut self.out_hop_r);
 
@@ -364,10 +406,14 @@ impl MisoffEngine {
             attenuation_db: self.suppressor.last_avg_attenuation_db,
             speech_protection: speech_protect,
             safety_limiting: self.safety.safety_limiting_active,
+            shock_guard_active: self.safety.shock_guard_active,
             feedback_guard_active: self.safety.feedback_guard_active,
             algorithmic_latency_ms: self.algorithmic_latency_ms(),
             last_hop_us: t0.elapsed().as_secs_f32() * 1_000_000.0,
             peak_out_dbfs: self.safety.last_peak_out_dbfs,
+            true_peak_out_dbfs: self.safety.last_true_peak_dbfs,
+            est_output_dba: self.safety.est_output_dba,
+            dose_pct_weekly_sensitive: self.safety.dose_pct_weekly_sensitive,
         };
     }
 }
