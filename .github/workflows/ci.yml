@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-and-bench:
+    name: Tests + misoff bench (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ALSA / PulseAudio dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libpulse-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test misoff-core and misoff-ffi
+        run: cargo test -p misoff-core -p misoff-ffi
+
+      - name: Test misoff-audio and misoff-cli
+        run: cargo test -p misoff-audio -p misoff-cli
+
+      - name: Build misoff CLI (release)
+        run: cargo build --release -p misoff-cli
+
+      - name: Run misoff bench
+        run: ./target/release/misoff bench

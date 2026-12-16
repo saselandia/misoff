@@ -29,35 +29,47 @@ Restricciones de diseño:
 - `#![forbid(unsafe_code)]` en todo el crate.
 - **Cero asignaciones en el hilo de audio**: todos los buffers, planes FFT, tablas ERB y estados del estimador se pre-alocan en `MisoffEngine::new`.
 
-### Cadena de señal (`48 kHz`, `FFT = 256`, `Hop = 128` -> `2.67 ms` hop / `5.33 ms` ventana)
+### Cadena de señal (`48 kHz`, análisis `FFT = 512`, síntesis `256`, `Hop = 128` -> `2.67 ms` hop / `5.33 ms` latencia algorítmica)
 
-1. **Bloque de análisis STFT WOLA**:
-   - Ventana de análisis y síntesis `sqrt(Hann)` simétrica (`w[n]^2 + w[n + 128]^2 == 1.0`), lo que garantiza reconstrucción casi perfecta cuando el filtro está en reposo.
-2. **Banco de filtros ERB (`24 bandas`)**:
+1. **Bloque STFT WOLA asimétrico (Mauler & Martin, 2007)** (`crates/misoff-core/src/erb.rs`):
+   - Ventana de análisis de `512` muestras (`257` bins, `Δf = 93.75 Hz`/bin), el doble de resolución espectral que una FFT de 256.
+   - La síntesis usa solo las `256` muestras más recientes con `Hop = 128`, por lo que la latencia algorítmica total sigue siendo `256` muestras (`5.33 ms` a `48 kHz`).
+   - Ventanas de análisis/síntesis emparejadas para reconstrucción casi perfecta cuando el filtro está en reposo.
+2. **Banco de filtros ERB (`32 bandas`)**:
    - Escala perceptual Glasberg–Moore de `0 Hz` a Nyquist (`24 kHz`).
    - Proyección normalizada `bin -> banda` y `banda -> bin` con simetría conjugada estricta en la FFT compleja.
 3. **Extractor de características causal (`FeatureExtractor`)**:
-   - **Protección vocal 75–500 Hz**: autocorrelación normalizada en dominio diezmado (`24 kHz`, retardos `48..=320`) que cubre voces masculinas graves y voces femeninas agudas o risas, junto con envolvente silábica (`speech_context`) para proteger consonantes adyacentes (`/t/`, `/k/`, `/p/`, `/s/`).
+   - **Protección vocal 70–800 Hz**: autocorrelación normalizada en dominio diezmado (`24 kHz`, retardos `30..=343`) combinada con un peine armónico (`voicing = 0.78·autocorrelación + 0.22·peine`) que cubre voces masculinas graves y voces femeninas agudas o risas, junto con envolvente silábica (`speech_context`) para proteger consonantes adyacentes (`/t/`, `/k/`, `/p/`, `/s/`).
    - **F1 `impulse_score`**: paso-alto `> 1.5 kHz` en sub-bloques de `32` muestras (`0.67 ms`) para capturar chasquidos húmedos y crujidos instantáneos.
    - **F2 `hf_flux`**: flujo espectral positivo en `1.5–12 kHz`.
    - **F3 `wet_flatness`**: planitud espectral húmeda en `1.2–9 kHz` discriminada frente a sibilancia `/s/` pura.
    - **F4 `roughness_score`**: modulación rápida de envolvente (`15–120 Hz`) característica de crujidos y masticación.
    - **F5 `burst_density`**: densidad temporal con fuga de trenes de micro-impulsos.
-   - **F6 `airflow_score`**: turbulencia sostenida no sonora (`600 Hz – 6 kHz`) para respiración y sorbos.
+   - **F6 `airflow_score`**: turbulencia sostenida no sonora (`450 Hz – 6 kHz`) para respiración y sorbos.
    - **Tonalidad por bin (`bin_tonality`)**: protección de picos armónicos de voz y música.
 4. **Estimador enchufable (`TriggerEstimator`)**:
    - `PsychoacousticEstimator`: operativo desde el día 1 con pesos configurables por `TriggerProfile`.
-   - `HybridNeuralEstimator`: formato compacto versionado `MisoffNetV1` (MLP/GRU causal en Rust puro sin heap) que puede combinar una micro-red entrenada en GPU (RTX 4070 Ti SUPER) con el estimador psicoacústico.
+   - `HybridNeuralEstimator` + `MisoffNetV2` (**activo por defecto**): red causal en Rust puro sin heap, embebida con `include_bytes!` desde `crates/misoff-core/models/misoff_default_v2.misoffnet` (cabecera `MISOFFN2`, `42 914` parámetros, `171 664` bytes) y mezclada con el estimador psicoacústico con `DEFAULT_NEURAL_BLEND = 0.50`. `MisoffEngine::new_dsp_only` usa solo el estimador psicoacústico.
+     - Arquitectura: `44` características causales (`32` log-ERB + `6` deltas macro + `6` psicoacústicas, normalizadas por `NeuralFeatureNormalizer` en `dataset.rs`, idénticas bit a bit entre entrenamiento e inferencia) -> `Linear(44→64) + LayerNorm + SiLU` -> `CausalConv1D(64→64, k=3)` -> `2×GroupedGRU(64, groups=2)` con *channel shuffle* -> `34` salidas (`32` triggers ERB + `speech_shield` + `transient_sting`).
+     - Coste: `0 MB` VRAM, `0 ms` de latencia extra, `~1%` de un núcleo. Entrenamiento offline silencioso en `training/train_misoffnet_v2.py` (ver `training/README.md`).
 5. **Supresor selectivo (`SelectiveSuppressor`)**:
+   - **Seis perfiles** (`TriggerProfileId` en `profile.rs`): `EatingMouth`, `VoiceCloseMic`, `BreathingSniff`, `ClicksTapping`, `SubBassImpact` (`25–145 Hz`) y `Balanced`, cada uno con pesos y pisos mínimos por banda propios.
+   - **Ganancia `<= 0 dB`**: las ganancias por banda y por bin se limitan a `[piso, 1.0]`; la ruta de alivio nunca amplifica.
    - **Enlace estéreo** (analiza L+R coherente y aplica la misma curva de ganancia a ambos canales).
    - **Piso de naturalidad** (nunca mutea: bandas `< 400 Hz` permanecen casi intactas y las bandas críticas tienen un piso mínimo configurable, p. ej. `-17 dB`).
    - **Suavizador de micro-transitorios** en alta frecuencia (`> 2 kHz`) para redondear el impacto inicial de chasquidos sin oscurecer el habla.
    - **Suavizado espectral `[0.15, 0.70, 0.15]` y temporal orgánico** (ataque rápido, hold breve y release suave) + rampa de bypass de `20 ms` sin clics.
-6. **Cadena de seguridad auditiva (`HearingSafetyChain`)**:
-   - Sanitizador `NaN`/`Inf`.
+   - **Micro-velo cálido opcional** (`comfort_velvet_level`, `--velvet`): enmascarado suave de hasta `-42 dBFS` solo en pausas con atenuación activa y sin voz; nunca ruido blanco constante.
+6. **Cadena de seguridad auditiva (`HearingSafetyChain`, `safety.rs`)**:
+   - Sanitizador `NaN`/`Inf` -> `0.0`.
    - Filtro DC `20 Hz` por canal.
-   - Guardia anti-acople (detecta picos estrechos sostenidos cuando `anti_feedback = true`).
-   - Limitador suave de techo configurable (`-1.0 dBFS` por defecto).
+   - **Guardia anti-shock / TTTS** (ETSI EG 202 518): amortigua saltos `> +18 dB` en `< 5 ms` por encima de `-18 dBFS` en la región `> 1 kHz`.
+   - Guardia anti-acople (picos de banda estrecha sostenidos `~32 ms`, `~15.5 dB` de prominencia, cuando `anti_feedback = true`).
+   - **Limitador True-Peak 4×** (ITU-R BS.1770-4, FIR polifásico de `48` taps) con techo configurable (`-1.0 dBFS` por defecto).
+   - **Dosis sonora semanal WHO-ITU-T H.870** estimada con ponderación A (IEC 61672-1) sobre las energías ERB post-ganancia, expuesta en la telemetría.
+
+## Verificación continua (CI)
+`.github/workflows/ci.yml` se ejecuta en cada push y Pull Request sobre Ubuntu: instala `pkg-config`, `libasound2-dev` y `libpulse-dev`, ejecuta las pruebas de `misoff-core`, `misoff-ffi`, `misoff-audio` y `misoff-cli`, compila `misoff` en release y lanza `misoff bench`, que falla si algún escenario sintético no se aprueba. `misoff-gui` no se compila en CI porque requiere librerías gráficas de escritorio.
 
 ## 2. `misoff-ffi` (C-ABI Multiplataforma)
 Expone `include/misoff.h` y compila como librería compartida y estática (`cdylib`, `staticlib`) para enlazar con:
