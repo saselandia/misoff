@@ -437,7 +437,19 @@ impl MisoffGuiApp {
         });
 
         ui.add_space(8.0);
-        self.ui_engine_group(ui);
+        egui::CollapsingHeader::new("Avanzado")
+            .id_salt("advanced_engine")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Ajustes técnicos para comparar modelos. Los valores recomendados ya vienen aplicados.",
+                    )
+                    .small()
+                    .weak(),
+                );
+                self.ui_engine_group(ui);
+            });
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -751,6 +763,14 @@ impl MisoffGuiApp {
                 );
                 // Applying a blend means rebuilding the engine: only restart when the user lets go.
                 if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                    self.restart_live_if_running();
+                }
+                let is_default = (self.neural_blend - DEFAULT_NEURAL_BLEND).abs() < 1e-3;
+                if ui
+                    .add_enabled(!is_default, egui::Button::new("Restablecer 50 %"))
+                    .clicked()
+                {
+                    self.neural_blend = DEFAULT_NEURAL_BLEND;
                     self.restart_live_if_running();
                 }
             });
