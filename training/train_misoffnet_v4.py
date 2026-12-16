@@ -378,11 +378,16 @@ def train(smoke=False):
     torch.cuda.set_per_process_memory_fraction(cap * GIB / torch.cuda.get_device_properties(0).total_memory)
     folder = RUN / ("pilot" if smoke else "run")
     folder.mkdir(exist_ok=True)
-    log = (folder / "metrics.jsonl").open("a")
-    v3 = gates(V3.read_bytes())
+    reference_file = folder / "v3.json"
+    if not reference_file.exists():
+        v3 = gates(V3.read_bytes())
+        reference_file.write_text(json.dumps(v3))
+        with (folder / "metrics.jsonl").open("a") as log:
+            log.write(json.dumps({"model": "v3", **v3}) + "\n")
+    v3 = json.loads(reference_file.read_text())
     print("V3 reference", v3, flush=True)
-    log.write(json.dumps({"model": "v3", **v3}) + "\n")
-    log.flush()
+    # Gates run on the CPU in separate processes, so the GPU keeps training meanwhile.
+    pending = []
 
     anchor = import_misoffnet(V3).cuda().eval().requires_grad_(False)
     model = import_misoffnet(V3).cuda()
@@ -430,14 +435,20 @@ def train(smoke=False):
         scheduler.step()
         path = folder / f"v4_epoch_{epoch + 1:02}.misoffnet"
         base.export_misoffnet_v2(model, path)
-        m = gates(path.read_bytes())
-        m.update(model=path.name, epoch=epoch + 1, eligible=eligible(m, v3), merit=round(merit(m), 3))
-        print(time.strftime("%F %T"), m, flush=True)
-        log.write(json.dumps(m) + "\n")
-        log.flush()
+        while len(pending) >= 2:
+            pending.pop(0).wait()
+        pending.append(subprocess.Popen(["nice", "-n", "15", sys.executable, __file__, "gate",
+                                         str(folder), str(path), str(epoch + 1)]))
+        print(time.strftime("%F %T"), "epoch", epoch + 1, "trained, gates started", flush=True)
         save(dict(model=model.state_dict(), optimizer=optimizer.state_dict(),
                   scheduler=scheduler.state_dict(), rng=torch.get_rng_state(), epoch=epoch + 1),
              checkpoint)
+    for process in pending:
+        process.wait()
+    # Re-gate any exported epoch whose metrics were lost when the run was interrupted.
+    for path in sorted(folder.glob("v4_epoch_*.misoffnet")):
+        if path.name not in (folder / "metrics.jsonl").read_text():
+            gate(folder, path, int(path.stem.split("_")[-1]))
     rows = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines()]
     best = max((r for r in rows if r.get("eligible")), key=lambda r: r["merit"], default=None)
     v3_merit = merit(v3)
@@ -448,9 +459,20 @@ def train(smoke=False):
     print("FINISHED: V4 candidate", best["model"], "merit", best["merit"], "vs V3", round(v3_merit, 3))
 
 
+def gate(folder, path, epoch):
+    v3 = json.loads((Path(folder) / "v3.json").read_text())
+    m = gates(Path(path).read_bytes())
+    m.update(model=Path(path).name, epoch=epoch, eligible=eligible(m, v3), merit=round(merit(m), 3))
+    print(time.strftime("%F %T"), m, flush=True)
+    with (Path(folder) / "metrics.jsonl").open("a") as log:
+        log.write(json.dumps(m) + "\n")
+
+
 if __name__ == "__main__":
     command = sys.argv[1:]
-    if command == ["prepare"]:
+    if command[:1] == ["gate"]:
+        gate(Path(command[1]), Path(command[2]), int(command[3]))
+    elif command == ["prepare"]:
         prepare()
     elif command in (["pilot"], ["train"]):
         train(command == ["pilot"])
