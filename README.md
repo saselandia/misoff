@@ -5,16 +5,24 @@ Aplicación multiplataforma ultra-ligera y de latencia mínima para aliviar sele
 > Consulta [GOALS.md](GOALS.md) para las metas del proyecto, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) para la arquitectura DSP/FFI, [docs/MISOPHONIA_SCIENTIFIC_STUDY.md](docs/MISOPHONIA_SCIENTIFIC_STUDY.md) para el estudio científico y acústico (Hz/ms/dB) completo, y [docs/TESTING_PROTOCOL.md](docs/TESTING_PROTOCOL.md) para el protocolo ético de pruebas mínimas.
 
 ## Características principales (MVP)
-- **Latencia algorítmica mínima**: `2.67 ms` de salto (`5.33 ms` de ventana STFT a `48 kHz`), sin asignaciones de memoria en el hilo de audio.
-- **Alivio selectivo sin mutear**: 24 bandas ERB con suavizado de micro-transitorios de alta frecuencia y piso de naturalidad configurable.
-- **Protección vocal ampliada (`75–500 Hz`)**: protege tanto voces graves como voces femeninas agudas, canto y risas.
-- **Seguridad auditiva integrada**: filtro DC (`20 Hz`), sanitizador `NaN/Inf`, limitador de techo configurable (`-1.0 dBFS` por defecto) y guardia anti-acople para modo micrófono.
-- **Perfiles por tipo de detonante**: `eating` (boca y masticación), `breathing` (respiración y sorbos), `clicks` (clics y tecleo) y `balanced` (universal).
+- **Latencia algorítmica mínima**: WOLA asimétrica (análisis `FFT = 512`, síntesis `256`, `Hop = 128` a `48 kHz`, `93.75 Hz`/bin) con `2.67 ms` de salto y `5.33 ms` de latencia algorítmica total, sin asignaciones de memoria en el hilo de audio.
+- **Motor híbrido `DSP + MisoffNetV2`**: estimador psicoacústico combinado con una red neuronal causal (`42 914` parámetros, `~168 KB`) embebida por defecto (`DEFAULT_NEURAL_BLEND = 0.50`), en Rust puro sin `unsafe`, `0 MB` de VRAM y `0 ms` de latencia extra. `MisoffEngine::new_dsp_only` desactiva la red.
+- **Alivio selectivo sin mutear**: 32 bandas ERB con suavizado de micro-transitorios de alta frecuencia y piso de naturalidad configurable (`naturalness_floor`).
+- **Protección vocal ampliada (`70–800 Hz`)**: voicing por autocorrelación + peine armónico que protege voces graves, voces femeninas agudas, canto y risas.
+- **Seguridad auditiva integrada**: sin ganancia positiva en la ruta de alivio (`<= 0 dB`), filtro DC (`20 Hz`), sanitizador `NaN/Inf`, limitador **True-Peak 4×** (ITU-R BS.1770-4, `-1.0 dBFS` por defecto), guardia anti-shock (TTTS), estimación de dosis semanal WHO-ITU H.870 y guardia anti-acople para modo micrófono.
+- **Seis perfiles por tipo de detonante** (valor de `--profile` entre paréntesis):
+  - `EatingMouth` (`eating`): boca húmeda, masticación, cubiertos y crujidos.
+  - `VoiceCloseMic` (`voice-close-mic`): medios *close-mic* (YouTube, podcasts, streams, mukbangs): chasquidos de saliva previos al habla, tragos y sibilancia áspera.
+  - `BreathingSniff` (`breathing`): respiración audible, sorbos, carraspeos.
+  - `ClicksTapping` (`clicks`): ratón, teclado mecánico, bolígrafos, golpecitos.
+  - `SubBassImpact` (`sub-bass`): impactos graves estructurales (pasos, golpes sordos `25–145 Hz`).
+  - `Balanced` (`balanced`): protección universal equilibrada.
+- **Presets JSON personales** (`~/.config/misoff/presets.json` en Linux, `%APPDATA%\misoff\presets.json` en Windows) y **micro-velo cálido** opcional en pausas (`--velvet`, máx. `-42 dBFS`).
 - **Multiplataforma**: núcleo Rust portable (`misoff-core`) + C-ABI (`misoff-ffi` para Android/iOS/Windows), audio en vivo en Linux (PipeWire/Pulse con sink virtual automático) y Windows (`cpal`/WASAPI), además de procesador seguro de vídeos/WAV.
 
 ## Compilación
 
-Requisitos en Linux: `rustc`/`cargo`, `pkg-config`, librerías de desarrollo `libpulse` / `alsa` y `ffmpeg` (opcional para procesar MP4/MKV/WEBM).
+Requisitos en Linux: `rustc`/`cargo`, `pkg-config`, librerías de desarrollo de PulseAudio y ALSA (en Debian/Ubuntu: `sudo apt-get install pkg-config libpulse-dev libasound2-dev`) y `ffmpeg` (opcional para procesar MP4/MKV/WEBM).
 
 ```bash
 cargo build --release --workspace
@@ -31,6 +39,7 @@ Los binarios quedan en:
 ```bash
 ./target/release/misoff bench
 ```
+Ejecuta 8 escenarios (voz femenina y masculina, risa aguda, masticación, mezcla voz+detonante, pasos graves, música y shock/True-Peak/acople) y devuelve código de salida distinto de cero si alguno falla. Lo mismo se ejecuta en cada push y PR mediante [GitHub Actions](.github/workflows/ci.yml).
 
 ### 2. Filtrar vídeos/navegador (YouTube, Twitch, reproductor) en vivo en Linux
 ```bash
