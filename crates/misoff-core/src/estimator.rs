@@ -129,6 +129,11 @@ impl TriggerEstimator for PsychoacousticEstimator {
     }
 }
 
+/// Hop RMS below which the input counts as digital silence (-80 dBFS).
+pub const SILENCE_RMS: f32 = 1e-4;
+/// Silent hops after which the neural context restarts (~0.5 s at 48 kHz).
+pub const SILENCE_RESET_HOPS: u32 = 188;
+
 /// Compact fixed-topology causal neural model (`MisoffNetV2`):
 /// `44` causal features -> `Linear(44 -> 64) + LayerNorm + SiLU`
 /// -> `CausalConv1D(64 -> 64, kernel=3)` + SiLU
@@ -429,6 +434,8 @@ pub struct HybridNeuralEstimator {
     gru2_out: [f32; NEURAL_HIDDEN_DIM],
     dsp_triggers: [f32; NUM_ERB_BANDS],
     neural_voice: f32,
+    /// Consecutive hops below `SILENCE_RMS`.
+    silent_hops: u32,
 }
 
 impl HybridNeuralEstimator {
@@ -448,7 +455,18 @@ impl HybridNeuralEstimator {
             gru2_out: [0.0; NEURAL_HIDDEN_DIM],
             dsp_triggers: [0.0; NUM_ERB_BANDS],
             neural_voice: 0.0,
+            silent_hops: 0,
         }
+    }
+}
+
+impl HybridNeuralEstimator {
+    fn reset_neural_context(&mut self) {
+        self.normalizer.reset();
+        self.conv_hist = [[0.0; NEURAL_HIDDEN_DIM]; NEURAL_CONV_K];
+        self.gru1_state.fill(0.0);
+        self.gru2_state.fill(0.0);
+        self.neural_voice = 0.0;
     }
 }
 
@@ -473,10 +491,35 @@ impl TriggerEstimator for HybridNeuralEstimator {
             &mut dsp_sting,
         );
 
-        let Some(net) = &self.model else {
+        if self.model.is_none() {
             *out_band_trigger = self.dsp_triggers;
             *out_speech_protect = dsp_speech;
             *out_transient_sting = dsp_sting;
+            return;
+        }
+
+        // A long digital silence (paused player, idle stream) ends the acoustic context.
+        // Left running, the normalizer drifts towards `ln(1e-9)` and the recurrent state
+        // settles on "silence", so the first ~1.5 s of audio afterwards reads as a loud
+        // broadband onset and is over-attenuated (sounds muffled). Once the pause is long
+        // enough, the network restarts exactly as at stream start, which is where every
+        // training sequence begins, and stays there until the signal comes back. The DSP
+        // state already converges to its start value on its own.
+        if features.frame_rms < SILENCE_RMS {
+            self.silent_hops = self.silent_hops.saturating_add(1);
+            if self.silent_hops >= SILENCE_RESET_HOPS {
+                if self.silent_hops == SILENCE_RESET_HOPS {
+                    self.reset_neural_context();
+                }
+                *out_band_trigger = self.dsp_triggers;
+                *out_speech_protect = dsp_speech;
+                *out_transient_sting = dsp_sting;
+                return;
+            }
+        } else {
+            self.silent_hops = 0;
+        }
+        let Some(net) = &self.model else {
             return;
         };
 
@@ -568,11 +611,8 @@ impl TriggerEstimator for HybridNeuralEstimator {
 
     fn reset(&mut self) {
         self.psycho.reset();
-        self.normalizer.reset();
-        self.conv_hist = [[0.0; NEURAL_HIDDEN_DIM]; NEURAL_CONV_K];
-        self.gru1_state.fill(0.0);
-        self.gru2_state.fill(0.0);
-        self.neural_voice = 0.0;
+        self.reset_neural_context();
+        self.silent_hops = 0;
     }
 
     fn neural_voice(&self) -> Option<f32> {
