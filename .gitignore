@@ -1,0 +1,16 @@
+/target
+**/*.rs.bk
+*.profraw
+*.profdata
+*.wav
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.mp3
+*.m4a
+*.ogg
+*.flac
+scratch/
+.DS_Store
+Thumbs.db
