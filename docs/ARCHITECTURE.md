@@ -38,6 +38,8 @@ Dentro del mismo perfil, tres mecanismos causales separan masticación, música 
 - **Memoria de escena de masticación**. Una segunda envolvente lenta sube en ~120 ms de masticación sin voz, decae en ~2,5 s y se anula en ~15 ms cuando aparece habla. Mantiene la reducción entre bocados (al menos el 85 % de la escena) para que cada nuevo ataque llegue ya suavizado. En escena, el refinamiento por bin amortigua transitorios desde 700 Hz y el suavizador temporal de agudos baja su umbral y su ganancia mínima.
 - **Moldeador de transitorios en medios (450 Hz – 2 kHz)**. Solo en escena de masticación, limita cuánto puede sobresalir un ataque rápido sobre el lecho reciente (~6 dB, envolvente lenta de 300 ms) en lugar de bajar el lecho entero. Respeta el piso de naturalidad y se desactiva con la protección vocal.
 
+- **Presencia de habla lenta**. La protección vocal neuronal se queda baja con voz real sobre música (mediana ~0,3), así que el perfil también promedia `max(voicing, speech_context)` con una constante de 0,8 s. Medido en referencias reales, el habla queda por encima de 0,47 el 95 % del tiempo y la masticación ASMR por debajo de 0,45 el 90 %. Cuando la presencia supera ~0,50, se retiran el alivio adicional de la escena y hasta el 70 % de la intensidad base, para que una conversación con música suene prácticamente igual.
+
 Todo el estado es escalar y preasignado, por lo que se mantienen las cero asignaciones y los 5,33 ms de latencia.
 
 - **Sanitización y DC.** El motor sustituye `NaN` e infinitos de entrada por cero. En la salida, la cadena vuelve a sanear las muestras y aplica un filtro de bloqueo DC de **20 Hz** por canal.

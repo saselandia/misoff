@@ -394,6 +394,8 @@ impl MisoffEngine {
         }
 
         // 4. Selective stereo-linked ERB + tonal/transient bin gains + howling safety guard
+        self.suppressor
+            .update_speech_presence(self.features.voicing, self.features.speech_context);
         let gains_ref = self.suppressor.compute_bin_gains(
             &self.band_triggers,
             &self.features.bin_tonality,

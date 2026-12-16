@@ -3,6 +3,9 @@ use std::f32::consts::PI;
 use crate::erb::{ErbFilterbank, HOP_SIZE, NUM_BINS, NUM_ERB_BANDS};
 use crate::profile::{MisoffConfig, TriggerProfile, TriggerProfileId};
 
+/// Fraction of the base relief withdrawn in the ASMR profile while someone is talking.
+const TALK_RELIEF_CUT: f32 = 0.7;
+
 /// Causal evidence of a sustained musical bed. Energy continuity alone would
 /// also protect steady airflow, so require persistent bass or tonal peaks.
 #[derive(Default)]
@@ -71,6 +74,9 @@ pub struct SelectiveSuppressor {
     /// Slow evidence (seconds) that the scene is sustained chewing without speech.
     /// Keeps relief engaged between chews so each new onset arrives already softened.
     chewing_scene: f32,
+    /// Slow (~0.8 s) evidence of ongoing talk from voicing and syllabic context. The neural
+    /// speech shield alone stays low for real speech over music, so ASMR relief also needs this.
+    speech_presence: f32,
     speech_hold_ms: f32,
     bypass_blend: f32, // 1.0 = active, 0.0 = bypassed
     // Zero-latency / pre-detected HF (>2 kHz) transient softener state per channel
@@ -108,6 +114,7 @@ impl SelectiveSuppressor {
             bin_gains: [1.0; NUM_BINS],
             chewing_envelope: 0.0,
             chewing_scene: 0.0,
+            speech_presence: 0.0,
             speech_hold_ms: 0.0,
             bypass_blend: 1.0,
             hf_lp_alpha: 1.0 - (-2.0 * PI * 2000.0 / sr).exp(),
@@ -133,6 +140,7 @@ impl SelectiveSuppressor {
     pub fn reset(&mut self) {
         self.chewing_envelope = 0.0;
         self.chewing_scene = 0.0;
+        self.speech_presence = 0.0;
         self.speech_hold_ms = 0.0;
         self.band_gains.fill(1.0);
         self.band_hold_frames.fill(0);
@@ -165,6 +173,16 @@ impl SelectiveSuppressor {
         lp - self.velvet_hp_state[ch]
     }
 
+    /// Feeds causal voicing (70 - 800 Hz) and syllabic context for the current hop.
+    pub fn update_speech_presence(&mut self, voicing: f32, speech_context: f32) {
+        let hop_s = HOP_SIZE as f32 / self.sample_rate.max(16_000) as f32;
+        let evidence = voicing.max(speech_context);
+        if evidence.is_finite() {
+            self.speech_presence +=
+                (1.0 - (-hop_s / 0.8).exp()) * (evidence.clamp(0.0, 1.0) - self.speech_presence);
+        }
+    }
+
     fn apply_chewing_relief(
         &mut self,
         band_triggers: &[f32; NUM_ERB_BANDS],
@@ -186,6 +204,9 @@ impl SelectiveSuppressor {
         }
         let broadband = ((activity / count.max(1) as f32 - 0.10) / 0.22).clamp(0.0, 1.0);
         let unvoiced = ((0.55 - speech_protect) / 0.28).clamp(0.0, 1.0);
+        // Sustained talk (measured: speech >= 0.47 at p5, chewing <= 0.45 at p90) withdraws
+        // the extra relief; the regular per-band suppression still handles wet clicks in speech.
+        let talk_gate = ((0.55 - self.speech_presence) / 0.09).clamp(0.0, 1.0);
         // Carry the voice shield through unvoiced consonants between syllables.
         self.speech_hold_ms = if speech_protect > 0.68 {
             100.0
@@ -195,11 +216,11 @@ impl SelectiveSuppressor {
         let raw = if self.speech_hold_ms > 0.0 {
             0.0
         } else {
-            broadband * unvoiced
+            broadband * unvoiced * talk_gate
         };
         // Scene memory: rises over ~120 ms of chewing, decays over ~2.5 s of quiet,
         // and collapses within ~15 ms when speech appears.
-        let scene_tau = if self.speech_hold_ms > 0.0 {
+        let scene_tau = if self.speech_hold_ms > 0.0 || talk_gate < 0.5 {
             15.0
         } else if raw > self.chewing_scene {
             120.0
@@ -257,7 +278,12 @@ impl SelectiveSuppressor {
             self.bypass_blend = (self.bypass_blend + bypass_step).min(1.0);
         }
 
-        let effective_intensity = config.intensity * self.bypass_blend;
+        let mut effective_intensity = config.intensity * self.bypass_blend;
+        if profile.id == TriggerProfileId::EatingAsmr {
+            // During sustained talk, keep only part of the base relief so voices stay natural.
+            let talk = ((self.speech_presence - 0.50) / 0.08).clamp(0.0, 1.0);
+            effective_intensity *= 1.0 - TALK_RELIEF_CUT * talk;
+        }
 
         // 1. Target per-band gain with hard no-muting floor
         for b in 0..NUM_ERB_BANDS {
