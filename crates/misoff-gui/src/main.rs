@@ -10,7 +10,6 @@ use misoff_audio::{
 use misoff_core::profile::MisoffConfig;
 use misoff_core::{
     run_benchmark_suite_with_mode, BenchmarkReport, EngineMode, MisoffNetV2, TriggerProfileId,
-    DEFAULT_NEURAL_BLEND,
 };
 
 /// Which trigger estimator the user picked for live, offline and benchmark processing.
@@ -112,7 +111,7 @@ impl MisoffGuiApp {
             session: None,
             live_status_err: None,
             engine_choice: EngineChoice::HybridEmbedded,
-            neural_blend: DEFAULT_NEURAL_BLEND,
+            neural_blend: TriggerProfileId::EatingAsmr.recommended_blend(),
             custom_model: None,
             engine_msg: None,
             preset_store,
@@ -507,9 +506,10 @@ impl MisoffGuiApp {
                             self.intensity = intensity;
                             self.floor_db = floor_db;
                             self.comfort_velvet = velvet;
-                            // The tuning was measured with the default 50 % neural blend.
-                            if (self.neural_blend - DEFAULT_NEURAL_BLEND).abs() > 1e-3 {
-                                self.neural_blend = DEFAULT_NEURAL_BLEND;
+                            // Restore the neural blend this profile was tuned with.
+                            let blend = p.recommended_blend();
+                            if (self.neural_blend - blend).abs() > 1e-3 {
+                                self.neural_blend = blend;
                                 self.restart_live_if_running();
                             }
                         }
@@ -755,22 +755,26 @@ impl MisoffGuiApp {
                 }
             });
 
+            let recommended_blend = self.profile.recommended_blend();
             ui.add_enabled_ui(self.engine_choice != EngineChoice::DspOnly, |ui| {
                 let resp = ui.add(
                     egui::Slider::new(&mut self.neural_blend, 0.0..=1.0)
-                        .text("Mezcla neuronal (50 % recomendado)")
+                        .text(format!(
+                            "Mezcla neuronal ({:.0} % recomendado)",
+                            recommended_blend * 100.0
+                        ))
                         .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
                 );
                 // Applying a blend means rebuilding the engine: only restart when the user lets go.
                 if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
                     self.restart_live_if_running();
                 }
-                let is_default = (self.neural_blend - DEFAULT_NEURAL_BLEND).abs() < 1e-3;
+                let is_default = (self.neural_blend - recommended_blend).abs() < 1e-3;
                 if ui
-                    .add_enabled(!is_default, egui::Button::new("Restablecer 50 %"))
+                    .add_enabled(!is_default, egui::Button::new(format!("Restablecer {:.0} %", recommended_blend * 100.0)))
                     .clicked()
                 {
-                    self.neural_blend = DEFAULT_NEURAL_BLEND;
+                    self.neural_blend = recommended_blend;
                     self.restart_live_if_running();
                 }
             });

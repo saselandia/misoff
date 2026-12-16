@@ -65,6 +65,15 @@ impl TriggerProfileId {
         }
     }
 
+    /// Neural blend the profile was tuned with. The ASMR profile gains relief on chewing,
+    /// breathing and sipping at 75 % with no audible voice cost in listening tests.
+    pub fn recommended_blend(self) -> f32 {
+        match self {
+            Self::EatingAsmr => 0.75,
+            _ => crate::DEFAULT_NEURAL_BLEND,
+        }
+    }
+
     /// Maps superseded profiles to the one that replaces them in the UI.
     pub fn current(self) -> Self {
         match self {
