@@ -24,6 +24,7 @@
 
 Consulta también los documentos base del proyecto:
 - [GOALS.md](GOALS.md) — Metas completas del proyecto.
+- [docs/ESTADO.md](docs/ESTADO.md) — Estado actual, valoraciones de escucha, MisoffNetV4 y relevo para otro asistente.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Arquitectura DSP, seguridad auditiva, FFI y capas de sistema.
 - [docs/MISOPHONIA_SCIENTIFIC_STUDY.md](docs/MISOPHONIA_SCIENTIFIC_STUDY.md) — Estudio científico, psicoacústico (Hz/ms/dB), clínico y hoja de ruta de ingeniería DSP/IA.
 - [docs/TESTING_PROTOCOL.md](docs/TESTING_PROTOCOL.md) — Protocolo ético de pruebas mínimas en humanos.
