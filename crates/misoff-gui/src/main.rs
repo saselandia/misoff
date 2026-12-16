@@ -495,6 +495,11 @@ impl MisoffGuiApp {
                             self.intensity = intensity;
                             self.floor_db = floor_db;
                             self.comfort_velvet = velvet;
+                            // The tuning was measured with the default 50 % neural blend.
+                            if (self.neural_blend - DEFAULT_NEURAL_BLEND).abs() > 1e-3 {
+                                self.neural_blend = DEFAULT_NEURAL_BLEND;
+                                self.restart_live_if_running();
+                            }
                         }
                         self.push_live_controls();
                     }
@@ -741,7 +746,7 @@ impl MisoffGuiApp {
             ui.add_enabled_ui(self.engine_choice != EngineChoice::DspOnly, |ui| {
                 let resp = ui.add(
                     egui::Slider::new(&mut self.neural_blend, 0.0..=1.0)
-                        .text("Mezcla neuronal")
+                        .text("Mezcla neuronal (50 % recomendado)")
                         .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
                 );
                 // Applying a blend means rebuilding the engine: only restart when the user lets go.
