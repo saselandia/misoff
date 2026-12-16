@@ -1,0 +1,12 @@
+[package]
+name = "misoff-gui"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight calm desktop GUI for Misoff"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+misoff-core = { path = "../misoff-core" }
+misoff-audio = { path = "../misoff-audio" }
+eframe = "0.29"
+rfd = "0.15"

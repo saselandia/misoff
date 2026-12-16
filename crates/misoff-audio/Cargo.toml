@@ -1,0 +1,14 @@
+[package]
+name = "misoff-audio"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-platform real-time audio routing and safe media processor for Misoff"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+misoff-core = { path = "../misoff-core" }
+hound = "3.5"
+cpal = "0.15"
+ringbuf = "0.4"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
