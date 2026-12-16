@@ -28,7 +28,7 @@
 ## 5. Personalización sin exclusivizar el efecto
 - **Múltiples perfiles por tipo de paciente**: sabemos que distintos pacientes tienen detonantes diferentes. Misoff incluye modos dedicados que no comprometen la experiencia general:
   - *Boca y Masticación* (chasquidos húmedos, labios, cubiertos, crujidos de snacks).
-  - *Respiración y Sorbos* (sorbos, nariz, respiración audible y turbulencia aérea).
+  - *Respiración y Sorbos* (sorbos, nariz, respiración audible y turbulencia aérea), hoy integrado en *Masticación, saliva y respiración*.
   - *Clics y Tecleo* (clics de ratón, teclados mecánicos, golpes secos repetitivos).
   - *Universal Equilibrado* (protección general no intrusiva para uso diario).
 - **Motor evolutivo híbrido**: base DSP psicoacústica inmediata desde el día 1, con arquitectura lista para integrar una micro-IA causal entrenada con evidencia real para mejorar la discriminación entre detonante y habla/risa.

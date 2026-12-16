@@ -10,7 +10,8 @@ pub enum TriggerProfileId {
     /// Wet mouth sounds, lip smacks, chewing, cutlery, and snack crunches.
     #[default]
     EatingMouth = 0,
-    /// Audible breathing, sniffing, throat clearing, and slurping airflow.
+    /// Audible breathing, sniffing, throat clearing, and slurping airflow. Superseded by
+    /// `EatingAsmr`, which now softens breathing and sipping as well.
     BreathingSniff = 1,
     /// Mouse clicks, mechanical keyboards, pen clicks, cutlery, and sharp tapping.
     ClicksTapping = 2,
@@ -77,7 +78,7 @@ impl TriggerProfileId {
     /// Maps superseded profiles to the one that replaces them in the UI.
     pub fn current(self) -> Self {
         match self {
-            Self::EatingMouth => Self::EatingAsmr,
+            Self::EatingMouth | Self::BreathingSniff => Self::EatingAsmr,
             other => other,
         }
     }
@@ -120,12 +121,12 @@ impl TriggerProfileId {
         }
     }
 
-    /// Profiles offered in the UI. `EatingMouth` is superseded by `EatingAsmr` and kept only
-    /// so stored presets, the CLI and the C ABI (ID 0) keep working.
-    pub const ALL: [Self; 6] = [
+    /// Profiles offered in the UI. `EatingMouth` and `BreathingSniff` are superseded by
+    /// `EatingAsmr` and kept only so stored presets, the CLI and the C ABI (IDs 0 and 1)
+    /// keep working.
+    pub const ALL: [Self; 5] = [
         Self::EatingAsmr,
         Self::VoiceCloseMic,
-        Self::BreathingSniff,
         Self::ClicksTapping,
         Self::SubBassImpact,
         Self::Balanced,

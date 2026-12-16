@@ -12,6 +12,17 @@ const CLICK_FAST_RELEASE_S: f32 = 0.003;
 /// Fraction of the base relief withdrawn in the ASMR profile while someone is talking.
 const TALK_RELIEF_CUT: f32 = 0.7;
 
+/// Largest pitch change between consecutive hops (normalized 70 - 800 Hz scale, ~9 Hz)
+/// that still counts as one continuous voice. Breathing and sipping excite the voicing
+/// detector with a pitch that jumps from hop to hop.
+const STEADY_PITCH_STEP: f32 = 0.012;
+/// With learned voice evidence, breathing no longer inflates speech presence, so the talk
+/// thresholds can sit this much lower and still catch laughter and speech over music.
+const LEARNED_TALK_OFFSET: f32 = 0.10;
+const MUSIC_MEMORY_S: f32 = 8.0;
+const MUSIC_RISE_S: f32 = 2.0;
+const MUSIC_MEMORY_KNEE: f32 = 0.4;
+
 /// Causal evidence of a sustained musical bed. Energy continuity alone would
 /// also protect steady airflow, so require persistent bass or tonal peaks.
 #[derive(Default)]
@@ -19,11 +30,20 @@ pub(crate) struct MusicContext {
     mean_amplitude: f32,
     mean_power: f32,
     tonal_fraction: f32,
+    airflow: f32,
+    voice: f32,
     protection: f32,
 }
 
 impl MusicContext {
-    pub(crate) fn update(&mut self, spectrum: &[f32; NUM_BINS], erb: &ErbFilterbank) -> f32 {
+    /// `neural_voice` is the learned voice evidence, or `None` without a neural model.
+    pub(crate) fn update(
+        &mut self,
+        spectrum: &[f32; NUM_BINS],
+        airflow: f32,
+        neural_voice: Option<f32>,
+        erb: &ErbFilterbank,
+    ) -> f32 {
         let mut bass = 0.0;
         let mut mids = 0.0;
         let mut peak = 0.0_f32;
@@ -56,7 +76,19 @@ impl MusicContext {
         let sustained = ((continuity - 0.82 + 0.14 * self.protection) / 0.08).clamp(0.0, 1.0);
         let pitched =
             ((self.tonal_fraction - 0.68 + 0.16 * self.protection) / 0.13).clamp(0.0, 1.0);
-        let target = sustained * pitched;
+        // Slurps and sips can look sustained and pitched, but they carry turbulent airflow
+        // that music lacks. Without a voice in the room, that airflow vetoes the protection.
+        let smooth = 1.0 - (-dt / 0.3).exp();
+        self.airflow += smooth * (airflow.clamp(0.0, 1.0) - self.airflow);
+        let breathy = match neural_voice.filter(|v| v.is_finite()) {
+            Some(voice) => {
+                self.voice += smooth * (voice.clamp(0.0, 1.0) - self.voice);
+                let unvoiced = 1.0 - ((self.voice - 0.08) / 0.08).clamp(0.0, 1.0);
+                ((self.airflow - 0.04) / 0.08).clamp(0.0, 1.0) * unvoiced
+            }
+            None => 0.0,
+        };
+        let target = sustained * pitched * (1.0 - breathy);
         let tau = if target > self.protection {
             0.025
         } else {
@@ -83,6 +115,16 @@ pub struct SelectiveSuppressor {
     /// Slow (~0.8 s) evidence of ongoing talk from voicing and syllabic context. The neural
     /// speech shield alone stays low for real speech over music, so ASMR relief also needs this.
     speech_presence: f32,
+    /// Pitch-track continuity: last voiced pitch and slow averages of steady and voiced hops.
+    prev_pitch: f32,
+    steady_pitch: f32,
+    voiced_avg: f32,
+    /// Smoothed learned voice evidence from the neural speech shield.
+    neural_voice: f32,
+    /// Music protection held for a few seconds, so speech between musical phrases still counts.
+    music_memory: f32,
+    /// How far the talk thresholds are lowered (non-zero only with learned voice evidence).
+    talk_offset: f32,
     speech_hold_ms: f32,
     bypass_blend: f32, // 1.0 = active, 0.0 = bypassed
     // Zero-latency / pre-detected HF (>2 kHz) transient softener state per channel
@@ -130,6 +172,12 @@ impl SelectiveSuppressor {
             chewing_envelope: 0.0,
             chewing_scene: 0.0,
             speech_presence: 0.0,
+            prev_pitch: 0.0,
+            steady_pitch: 0.0,
+            voiced_avg: 0.0,
+            neural_voice: 0.0,
+            music_memory: 0.0,
+            talk_offset: 0.0,
             speech_hold_ms: 0.0,
             bypass_blend: 1.0,
             hf_lp_alpha: 1.0 - (-2.0 * PI * 2000.0 / sr).exp(),
@@ -162,6 +210,12 @@ impl SelectiveSuppressor {
         self.chewing_envelope = 0.0;
         self.chewing_scene = 0.0;
         self.speech_presence = 0.0;
+        self.prev_pitch = 0.0;
+        self.steady_pitch = 0.0;
+        self.voiced_avg = 0.0;
+        self.neural_voice = 0.0;
+        self.music_memory = 0.0;
+        self.talk_offset = 0.0;
         self.speech_hold_ms = 0.0;
         self.band_gains.fill(1.0);
         self.band_hold_frames.fill(0);
@@ -197,10 +251,58 @@ impl SelectiveSuppressor {
         lp - self.velvet_hp_state[ch]
     }
 
-    /// Feeds causal voicing (70 - 800 Hz) and syllabic context for the current hop.
-    pub fn update_speech_presence(&mut self, voicing: f32, speech_context: f32) {
+    /// Feeds causal voicing (70 - 800 Hz), syllabic context, the normalized pitch estimate
+    /// and, when a neural model runs, its learned voice evidence for the current hop.
+    ///
+    /// DSP voicing also fires on breathing and sipping, so voicing only counts as talk while
+    /// the pitch track stays continuous or the learned voice evidence agrees. Without a
+    /// neural model every voiced hop counts, as before.
+    pub fn update_speech_presence(
+        &mut self,
+        voicing: f32,
+        speech_context: f32,
+        pitch_norm: f32,
+        neural_voice: Option<f32>,
+        music_protection: f32,
+    ) {
         let hop_s = HOP_SIZE as f32 / self.sample_rate.max(16_000) as f32;
-        let evidence = voicing.max(speech_context);
+        let smooth = 1.0 - (-hop_s / 0.3).exp();
+        let voiced = voicing > 0.5 && pitch_norm.is_finite();
+        let steady = voiced
+            && self.prev_pitch > 0.0
+            && (pitch_norm - self.prev_pitch).abs() < STEADY_PITCH_STEP;
+        self.steady_pitch += smooth * (f32::from(u8::from(steady)) - self.steady_pitch);
+        self.voiced_avg += smooth * (f32::from(u8::from(voiced)) - self.voiced_avg);
+        self.prev_pitch = if voiced { pitch_norm.max(1e-3) } else { 0.0 };
+
+        let music = music_protection.clamp(0.0, 1.0);
+        let music_tau = if music > self.music_memory {
+            MUSIC_RISE_S
+        } else {
+            MUSIC_MEMORY_S
+        };
+        self.music_memory += (1.0 - (-hop_s / music_tau).exp()) * (music - self.music_memory);
+        let weight = match neural_voice.filter(|v| v.is_finite()) {
+            Some(voice) => {
+                self.neural_voice += smooth * (voice.clamp(0.0, 1.0) - self.neural_voice);
+                self.talk_offset = LEARNED_TALK_OFFSET;
+                let continuity = if self.voiced_avg > 0.05 {
+                    self.steady_pitch / (self.voiced_avg + 1e-3)
+                } else {
+                    0.0
+                };
+                // Over a music bed both cues weaken, so keep counting voicing there.
+                ((continuity - 0.25) / 0.30)
+                    .max((self.neural_voice - 0.04) / 0.10)
+                    .max((self.music_memory - MUSIC_MEMORY_KNEE) / MUSIC_MEMORY_KNEE)
+                    .clamp(0.0, 1.0)
+            }
+            None => {
+                self.talk_offset = 0.0;
+                1.0
+            }
+        };
+        let evidence = voicing.max(speech_context) * weight;
         if evidence.is_finite() {
             self.speech_presence +=
                 (1.0 - (-hop_s / 0.8).exp()) * (evidence.clamp(0.0, 1.0) - self.speech_presence);
@@ -230,7 +332,7 @@ impl SelectiveSuppressor {
         let unvoiced = ((0.55 - speech_protect) / 0.28).clamp(0.0, 1.0);
         // Sustained talk (measured: speech >= 0.47 at p5, chewing <= 0.45 at p90) withdraws
         // the extra relief; the regular per-band suppression still handles wet clicks in speech.
-        let talk_gate = ((0.55 - self.speech_presence) / 0.09).clamp(0.0, 1.0);
+        let talk_gate = ((0.55 - self.talk_offset - self.speech_presence) / 0.09).clamp(0.0, 1.0);
         // Carry the voice shield through unvoiced consonants between syllables.
         self.speech_hold_ms = if speech_protect > 0.68 {
             100.0
@@ -305,7 +407,7 @@ impl SelectiveSuppressor {
         let mut effective_intensity = config.intensity * self.bypass_blend;
         if profile.id == TriggerProfileId::EatingAsmr {
             // During sustained talk, keep only part of the base relief so voices stay natural.
-            let talk = ((self.speech_presence - 0.50) / 0.08).clamp(0.0, 1.0);
+            let talk = ((self.speech_presence - 0.50 + self.talk_offset) / 0.08).clamp(0.0, 1.0);
             effective_intensity *= 1.0 - TALK_RELIEF_CUT * talk;
         }
 
@@ -614,5 +716,41 @@ impl SelectiveSuppressor {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn presence(pitch: impl Fn(usize) -> f32, neural_voice: Option<f32>) -> f32 {
+        let mut s = SelectiveSuppressor::new(48_000);
+        // Three seconds of strongly voiced hops.
+        for i in 0..1125 {
+            s.update_speech_presence(0.8, 0.6, pitch(i), neural_voice, 0.0);
+        }
+        s.speech_presence
+    }
+
+    #[test]
+    fn breathing_like_voicing_is_not_talk() {
+        // Breathing excites the voicing detector with a pitch that jumps every hop.
+        let jumpy = |i: usize| 0.1 + 0.4 * ((i * 7919) % 13) as f32 / 13.0;
+        let steady = |i: usize| 0.30 + 0.0005 * (i % 20) as f32;
+        assert!(presence(jumpy, Some(0.01)) < 0.1);
+        // A continuous pitch track or learned voice evidence keeps counting as talk.
+        assert!(presence(steady, Some(0.01)) > 0.7);
+        assert!(presence(jumpy, Some(0.6)) > 0.7);
+        // Without a neural model the earlier behaviour is kept.
+        assert!(presence(jumpy, None) > 0.7);
+    }
+
+    #[test]
+    fn breathing_profile_opens_as_unified_profile() {
+        assert_eq!(
+            TriggerProfileId::BreathingSniff.current(),
+            TriggerProfileId::EatingAsmr
+        );
+        assert!(!TriggerProfileId::ALL.contains(&TriggerProfileId::BreathingSniff));
     }
 }

@@ -387,15 +387,27 @@ impl MisoffEngine {
 
         // Apply the same music protection to the spectral and transient paths.
         let mut relief = self.config;
+        let mut music_protection = 0.0;
         if relief.profile == TriggerProfileId::EatingAsmr {
-            let protection = self.music.update(&self.mag_sq, &self.erb);
+            let protection = self.music.update(
+                &self.mag_sq,
+                self.features.airflow_score,
+                self.estimator.neural_voice(),
+                &self.erb,
+            );
+            music_protection = protection;
             relief.intensity *= 1.0 - 0.99 * protection;
             relief.comfort_velvet_level *= 1.0 - protection;
         }
 
         // 4. Selective stereo-linked ERB + tonal/transient bin gains + howling safety guard
-        self.suppressor
-            .update_speech_presence(self.features.voicing, self.features.speech_context);
+        self.suppressor.update_speech_presence(
+            self.features.voicing,
+            self.features.speech_context,
+            self.features.pitch_norm,
+            self.estimator.neural_voice(),
+            music_protection,
+        );
         let gains_ref = self.suppressor.compute_bin_gains(
             &self.band_triggers,
             &self.features.bin_tonality,

@@ -25,7 +25,7 @@ typedef struct MisoffTelemetryC {
 
 /* Profile IDs:
  * 0 = Eating & Mouth
- * 1 = Breathing & Sniffing
+ * 1 = Breathing & Sniffing (superseded by 6 in the GUI)
  * 2 = Clicks & Tapping
  * 3 = Universal Balanced
  * 4 = Voice Close-Mic (YouTube / Podcasts / Streams)
