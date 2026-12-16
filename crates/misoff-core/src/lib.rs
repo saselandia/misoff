@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod dataset;
 pub mod erb;
 pub mod estimator;
 pub mod features;
@@ -24,7 +25,14 @@ use suppressor::SelectiveSuppressor;
 
 pub use estimator::{HybridNeuralEstimator, MisoffNetV2};
 pub use profile::TriggerProfileId;
-pub use synth_bench::{run_benchmark_suite, BenchmarkReport, ScenarioResult};
+pub use synth_bench::{
+    run_benchmark_suite, run_benchmark_suite_with_model, BenchmarkReport, ScenarioResult,
+};
+
+/// Embedded GPU-trained causal `MisoffNetV2` weights (~168 KB, zero VRAM at runtime),
+/// trained on FOAMS, ESC-50, Zeroth-Korean, and LibriSpeech mixtures.
+pub const EMBEDDED_MODEL_V2: &[u8] = include_bytes!("../models/misoff_default_v2.misoffnet");
+pub const DEFAULT_NEURAL_BLEND: f32 = 0.50;
 
 /// Real-time telemetry snapshot produced by `MisoffEngine`.
 #[derive(Debug, Clone, Copy, Default, Serialize)]
@@ -91,7 +99,15 @@ pub struct MisoffEngine {
 }
 
 impl MisoffEngine {
+    /// Creates the default hybrid engine combining causal psychoacoustic DSP with the
+    /// embedded `MisoffNetV2` micro-neural model (`~168 KB`, `0 MB` VRAM, `< 1%` of 1 CPU core).
     pub fn new(config: MisoffConfig) -> Self {
+        Self::with_neural_bytes(config, EMBEDDED_MODEL_V2, DEFAULT_NEURAL_BLEND)
+            .unwrap_or_else(|| Self::new_dsp_only(config))
+    }
+
+    /// Creates a pure psychoacoustic DSP engine without neural blending (`~0.6%` of 1 CPU core).
+    pub fn new_dsp_only(config: MisoffConfig) -> Self {
         Self::with_estimator(config, Box::new(PsychoacousticEstimator::new()))
     }
 

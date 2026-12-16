@@ -40,9 +40,19 @@ Principios obligatorios en cualquier cambio futuro:
 - **Plataformas principales**: Windows, Linux y Android.
 - **Plataforma secundaria**: iPhone / iOS.
 - **Visión futura**: modo transparencia en tiempo real en auriculares estilo AirPods (captar el mundo exterior por micrófono y devolverlo al instante de forma segura y aliviada por los altavoces del auricular).
-- **Motor híbrido evolutivo**:
-  - Fase actual: DSP psicoacústico causal en Rust puro (`PsychoacousticEstimator` + `SelectiveSuppressor` + `HearingSafetyChain`).
-  - Siguiente fase: entrenamiento offline en GPU (`training/train_misoffnet_v2.py`) de la micro-red causal (`MisoffNetV2` / `HybridNeuralEstimator`, cabecera `MISOFFN2`) que refine la discriminación entre detonantes y habla/risa sin añadir latencia ni asignaciones en inferencia.
+- **Motor híbrido activo (`DSP + MisoffNetV2`)**:
+  - **Modelo neuronal causal ya entrenado y embebido por defecto**: `crates/misoff-core/models/misoff_default_v2.misoffnet` (`42 914` parámetros = **`171 664` bytes / `167.6 KB`**, cabecera `MISOFFN2`, embebido vía `include_bytes!` en `crates/misoff-core/src/lib.rs`, activo por defecto en `MisoffEngine::new` con `DEFAULT_NEURAL_BLEND = 0.50`; existe `MisoffEngine::new_dsp_only` para modo DSP puro).
+  - **Arquitectura de `MisoffNetV2`**: entrada causal de `44` características (idénticas bit a bit entre entrenamiento e inferencia mediante `NeuralFeatureNormalizer` en `crates/misoff-core/src/dataset.rs`) $\rightarrow$ `Linear(44→64) + LayerNorm + SiLU` $\rightarrow$ `CausalConv1D(64→64, k=3)` $\rightarrow$ `2×GroupedGRU(64, groups=2)` con *channel shuffle* $\rightarrow$ `34` salidas (`32` triggers ERB + `speech_shield` + `transient_sting`). Inferencia en Rust puro `#![forbid(unsafe_code)]`, `0` asignaciones heap, **`0 MB` VRAM**, **`0.00 ms` latencia extra**, **`~1.00%` de 1 núcleo CPU** (`RTF = 0.0100`).
+  - **Cómo se entrenó (`training/train_misoffnet_v2.py`)**:
+    - **100% silencioso (cero reproducción de audio)**, ejecutado en GPU local (**RTX 4070 Ti SUPER**) en `22.7 s` (`40` épocas `AdamW` + `CosineAnnealingLR`, tope duro de VRAM al `35%`, **pico real medido: `340.1 MB` VRAM**, `nice -n 15`, `4` hilos CPU).
+    - **Bancos de audio reales descargados en `training/data/` (ignorado en Git)**:
+      - Detonantes (`493` clips reales): **FOAMS** oficial (`133` clips clínicos de misofonía, Zenodo `8170225` y `8170180`) + **ESC-50** (`360` clips: `drinking_sipping`, `breathing`, `coughing`, `snoring`, `sneezing`, `keyboard_typing`, `mouse_click`, `footsteps`, `clock_tick` vía `ashraq/esc50`).
+      - Voz y entorno limpio (`400` clips reales): **Zeroth-Korean** (`120` clips de voz coreana real, `kresnik/zeroth_korean`) + **LibriSpeech** (`120` clips de voz inglesa real, `openslr/librispeech_asr`) + **ESC-50** (`160` clips de risas, lluvia, viento, ambiente).
+      - Aumentación física: chasquidos húmedos de saliva (`0.6–10 ms`), risas femeninas agudas (`330–650 Hz`), desplazamiento tonal agudo y simulación de compresor rápido *close-mic* (YouTube/podcast) en el `38%` de mezclas.
+    - **Extracción bit-exacta en Rust**: `1 600` secuencias de entrenamiento + `220` de validación disjunta (`3.0 s` = `1 125` hops c/u; `22%` solo limpio, `16%` solo detonante, `62%` voz+detonante simultáneos) procesadas por `./target/release/misoff extract-features` (`crates/misoff-core/src/dataset.rs`), calculando etiquetas reales por banda desde los stems aislados (`clean` vs `trigger`).
+    - **Pérdida asimétrica sin muteo**: penaliza `4×` fugas de detonantes en `1.2–12.5 kHz`, `5×` falsos positivos sobre voz/risa limpia y suaviza transiciones entre frames para evitar *pumping*.
+    - **Resultados medidos en audio real no visto**: voz real coreana preservada (`ΔRMS = -0.10 dB`, agudos `-0.72 dB` frente a `-0.78 dB` en solo DSP) y alivio en detonantes reales FOAMS de **`9.72 dB` HF** (`6.56 dB` RMS sin mutear, frente a `9.54 dB` en solo DSP); `8/8` escenarios aprobados en `misoff bench`.
+  - **Regla para re-entrenamientos futuros**: mantener siempre entorno aislado en `training/.venv/` y datos en `training/data/` (ya ignorados en `.gitignore`), limitar VRAM (`<= 35%`, nunca `> 12 GB`), baja prioridad (`nice -n 15`) y **cero reproducción de audio**.
 
 ---
 
@@ -51,20 +61,24 @@ Principios obligatorios en cualquier cambio futuro:
 ```
 misoff/
 ├── Cargo.toml                        # Workspace Rust (resolver = "2")
-├── GOALS.md                          # Metas del producto
+├── GOALS.md                          # Metas del producto (incluye estética única)
+├── TODO.md                           # Hoja de ruta y tareas pendientes activas
 ├── AGENTS.md                         # Este contexto universal multi-IA
 ├── CLAUDE.md                         # Puntero para Claude / Claude Code
 ├── docs/
 │   ├── ARCHITECTURE.md               # Diseño técnico del DSP y FFI
 │   ├── MISOPHONIA_SCIENTIFIC_STUDY.md # Estudio científico, hercios y hoja de ruta DSP/IA
 │   └── TESTING_PROTOCOL.md           # Protocolo ético de validación
+├── training/
+│   ├── README.md                     # Guía de entrenamiento offline en GPU
+│   └── train_misoffnet_v2.py         # Pipeline silencioso PyTorch + exportador MISOFFN2
 ├── scripts/
 │   └── prepare_safe_clip.sh          # Recorte seguro + informe JSON vía CLI
 └── crates/
-    ├── misoff-core/                  # Motor DSP (#![forbid(unsafe_code)], zero-alloc en RT)
+    ├── misoff-core/                  # Motor DSP + models/misoff_default_v2.misoffnet (168 KB)
     ├── misoff-ffi/                   # C-ABI portable (include/misoff.h -> .so/.a)
-    ├── misoff-audio/                 # PipeWire/Pulse (Linux), cpal (Windows/macOS), WAV + ffmpeg
-    ├── misoff-cli/                   # Binario `misoff` (`bench`, `devices`, `live`, `process`)
+    ├── misoff-audio/                 # PipeWire/Pulse (Linux), cpal (Windows/macOS), presets JSON, WAV+ffmpeg
+    ├── misoff-cli/                   # Binario `misoff` (`bench`, `devices`, `live`, `process`, `extract-features`)
     └── misoff-gui/                   # App gráfica ligera en español (`eframe`/`egui`)
 ```
 

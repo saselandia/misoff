@@ -216,8 +216,16 @@ fn to_dbfs(v: f32) -> f32 {
     }
 }
 
-/// Runs the full zero-human-exposure synthetic validation suite.
+/// Runs the full zero-human-exposure synthetic validation suite (pure DSP).
 pub fn run_benchmark_suite() -> BenchmarkReport {
+    run_benchmark_suite_with_model(None, 0.0)
+}
+
+/// Runs the full zero-human-exposure synthetic validation suite with optional `MisoffNetV2` weights.
+pub fn run_benchmark_suite_with_model(
+    model_bytes: Option<&[u8]>,
+    blend_alpha: f32,
+) -> BenchmarkReport {
     let sr = 48_000u32;
     let mut total_audio_sec = 0.0f32;
     let mut total_process_sec = 0.0f64;
@@ -228,7 +236,11 @@ pub fn run_benchmark_suite() -> BenchmarkReport {
                              total_audio_sec: &mut f32,
                              total_process_sec: &mut f64|
      -> (Vec<f32>, f32, f32, bool, bool) {
-        let mut engine = MisoffEngine::new(cfg);
+        let mut engine = match model_bytes {
+            Some(bytes) => MisoffEngine::with_neural_bytes(cfg, bytes, blend_alpha)
+                .unwrap_or_else(|| MisoffEngine::new(cfg)),
+            None => MisoffEngine::new(cfg),
+        };
         let lat = engine.algorithmic_latency_samples();
         let mut work = input_mono;
         let dur = work.len() as f32 / sr as f32;

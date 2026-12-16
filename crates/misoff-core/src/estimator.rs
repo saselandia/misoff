@@ -1,3 +1,4 @@
+use crate::dataset::NeuralFeatureNormalizer;
 use crate::erb::{ErbFilterbank, NUM_ERB_BANDS};
 use crate::features::FrameFeatures;
 use crate::profile::{TriggerProfile, TriggerProfileId};
@@ -406,9 +407,8 @@ pub struct HybridNeuralEstimator {
     psycho: PsychoacousticEstimator,
     model: Option<Box<MisoffNetV2>>,
     blend_alpha: f32,
-    // Running causal feature normalization for 32 ERB log energies
-    erb_mean: [f32; NUM_ERB_BANDS],
-    erb_var: [f32; NUM_ERB_BANDS],
+    // Running causal feature normalization for 32 ERB log energies (shared with training)
+    normalizer: NeuralFeatureNormalizer,
     // Zero-alloc scratch & recurrent state buffers
     input_vec: [f32; NEURAL_INPUT_DIM],
     lin_out: [f32; NEURAL_HIDDEN_DIM],
@@ -427,8 +427,7 @@ impl HybridNeuralEstimator {
             psycho: PsychoacousticEstimator::new(),
             model: model.map(Box::new),
             blend_alpha: blend_alpha.clamp(0.0, 1.0),
-            erb_mean: [-10.0; NUM_ERB_BANDS],
-            erb_var: [4.0; NUM_ERB_BANDS],
+            normalizer: NeuralFeatureNormalizer::default(),
             input_vec: [0.0; NEURAL_INPUT_DIM],
             lin_out: [0.0; NEURAL_HIDDEN_DIM],
             conv_hist: [[0.0; NEURAL_HIDDEN_DIM]; NEURAL_CONV_K],
@@ -470,25 +469,9 @@ impl TriggerEstimator for HybridNeuralEstimator {
             return;
         };
 
-        // 1. Build 44-dim causal normalized input vector
-        const NORM_ALPHA: f32 = 0.0018; // ~1.5 s time constant at 2.67 ms hop
-        for b in 0..NUM_ERB_BANDS {
-            let log_e = (features.band_energy[b] + 1e-9).ln();
-            let diff = log_e - self.erb_mean[b];
-            self.erb_mean[b] += NORM_ALPHA * diff;
-            self.erb_var[b] += NORM_ALPHA * (diff * diff - self.erb_var[b]);
-            let std = self.erb_var[b].max(0.25).sqrt();
-            self.input_vec[b] = ((log_e - self.erb_mean[b]) / std).clamp(-4.0, 4.0);
-        }
-        for g in 0..6 {
-            self.input_vec[32 + g] = features.macro_band_delta[g];
-        }
-        self.input_vec[38] = features.voicing;
-        self.input_vec[39] = features.pitch_norm;
-        self.input_vec[40] = features.impulse_score;
-        self.input_vec[41] = features.roughness_score;
-        self.input_vec[42] = features.wet_flatness;
-        self.input_vec[43] = features.harmonic_comb_ratio;
+        // 1. Build 44-dim causal normalized input vector (bit-exact with training)
+        self.normalizer
+            .build_input_vec(features, &mut self.input_vec);
 
         // 2. Linear(44 -> 64) + LayerNorm + SiLU
         let mut mean = 0.0f32;
@@ -563,8 +546,7 @@ impl TriggerEstimator for HybridNeuralEstimator {
 
     fn reset(&mut self) {
         self.psycho.reset();
-        self.erb_mean.fill(-10.0);
-        self.erb_var.fill(4.0);
+        self.normalizer.reset();
         self.conv_hist = [[0.0; NEURAL_HIDDEN_DIM]; NEURAL_CONV_K];
         self.gru1_state.fill(0.0);
         self.gru2_state.fill(0.0);

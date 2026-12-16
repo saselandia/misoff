@@ -39,3 +39,7 @@
   - Colaborar con ayudantes/pacientes de misofonía dispuestos a aportar evidencia para calibrar la mejor experiencia posible sin exclusivizar el producto.
   - Evaluar con material realista (por ejemplo, fragmentos cortos de vídeos comiendo de cantantes de TWICE) para confirmar dos criterios simultáneos: **cero malestar por el detonante** y **comprensión cristalina de voces y risas**.
   - Empezar **siempre** las pruebas humanas por la versión ya filtrada, con clips cortos (15–30 s), volumen moderado y botón/tecla de parada instantánea.
+
+## 7. Identidad y estética única
+- **Estética propia y serena**: construir una identidad visual única, reconocible y coherente en todas las plataformas (escritorio y móvil), diseñada para transmitir calma, seguridad y mínima intrusión visual sin parecer una herramienta técnica genérica.
+

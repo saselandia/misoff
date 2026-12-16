@@ -701,7 +701,7 @@ impl MisoffGuiApp {
             ui.label("• Pre-detección gratuita intra-hop (2.67 ms) + separación causal Transitorio/Tonal.");
             ui.label("• Limitador True-Peak 4x (ITU-R BS.1770-4) + Anti-Shock TTTS + Dosis WHO-ITU H.870.");
             ui.label("• Piso de naturalidad anti-muteo + Micro-velo cálido adaptativo opcional.");
-            ui.label("• Motor híbrido listo para pesos neuronales causales MisoffNetV2 (.misoffnet).");
+            ui.label("• Motor híbrido activo: DSP psicoacústico + MisoffNetV2 entrenado (168 KB embebido, 0 MB VRAM).");
         });
 
         ui.add_space(8.0);
