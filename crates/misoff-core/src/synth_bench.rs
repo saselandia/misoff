@@ -1,11 +1,12 @@
 use std::f32::consts::PI;
+use std::sync::Arc;
 use std::time::Instant;
 
 use serde::Serialize;
 
 use crate::erb::SYNTH_LEN;
 use crate::profile::{MisoffConfig, TriggerProfileId};
-use crate::MisoffEngine;
+use crate::{EngineMode, MisoffEngine, MisoffNetV2};
 
 struct Rng(u64);
 
@@ -226,6 +227,18 @@ pub fn run_benchmark_suite_with_model(
     model_bytes: Option<&[u8]>,
     blend_alpha: f32,
 ) -> BenchmarkReport {
+    let mode = match model_bytes {
+        Some(bytes) if MisoffNetV2::from_bytes(bytes).is_some() => EngineMode::Hybrid {
+            model_bytes: Some(Arc::from(bytes)),
+            blend_alpha,
+        },
+        _ => EngineMode::default(),
+    };
+    run_benchmark_suite_with_mode(&mode)
+}
+
+/// Runs the synthetic validation suite with an explicit `EngineMode` (hybrid or DSP-only).
+pub fn run_benchmark_suite_with_mode(mode: &EngineMode) -> BenchmarkReport {
     let sr = 48_000u32;
     let mut total_audio_sec = 0.0f32;
     let mut total_process_sec = 0.0f64;
@@ -236,11 +249,8 @@ pub fn run_benchmark_suite_with_model(
                              total_audio_sec: &mut f32,
                              total_process_sec: &mut f64|
      -> (Vec<f32>, f32, f32, bool, bool) {
-        let mut engine = match model_bytes {
-            Some(bytes) => MisoffEngine::with_neural_bytes(cfg, bytes, blend_alpha)
-                .unwrap_or_else(|| MisoffEngine::new(cfg)),
-            None => MisoffEngine::new(cfg),
-        };
+        let mut engine =
+            MisoffEngine::with_mode(cfg, mode).unwrap_or_else(|| MisoffEngine::new(cfg));
         let lat = engine.algorithmic_latency_samples();
         let mut work = input_mono;
         let dur = work.len() as f32 / sr as f32;
@@ -683,6 +693,58 @@ mod tests {
         let mut buf = vec![0.05f32; 512 * 2];
         engine.process_interleaved(&mut buf);
         assert!(buf.iter().all(|s| s.is_finite()));
-        assert_eq!(engine.estimator_name(), "HybridNeuralEstimator(MisoffNetV2)");
+        assert_eq!(
+            engine.estimator_name(),
+            "HybridNeuralEstimator(MisoffNetV2)"
+        );
+    }
+
+    #[test]
+    fn test_engine_mode_selects_hybrid_or_dsp_only() {
+        let cfg = MisoffConfig::default();
+        let dsp = MisoffEngine::with_mode(cfg, &EngineMode::DspOnly).expect("dsp engine");
+        assert_eq!(dsp.estimator_name(), "PsychoacousticEstimator");
+        drop(dsp);
+        let hybrid = MisoffEngine::with_mode(cfg, &EngineMode::default()).expect("hybrid engine");
+        assert_eq!(hybrid.estimator_name(), "HybridNeuralEstimator(MisoffNetV2)");
+    }
+
+    #[test]
+    fn test_engine_mode_custom_weights_valid_and_invalid() {
+        // Debug builds keep several 168 KB `MisoffNetV2` copies on the stack: use a roomy thread.
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(engine_mode_custom_weights_body)
+            .expect("spawn test thread")
+            .join()
+            .expect("custom weights test panicked");
+    }
+
+    fn engine_mode_custom_weights_body() {
+        let cfg = MisoffConfig::default();
+        let custom = EngineMode::Hybrid {
+            model_bytes: Some(Arc::from(MisoffNetV2::default().to_bytes())),
+            blend_alpha: 0.3,
+        };
+        assert!(custom.is_valid());
+        let mut eng = MisoffEngine::with_mode(cfg, &custom).expect("custom weights engine");
+        assert_eq!(eng.estimator_name(), "HybridNeuralEstimator(MisoffNetV2)");
+        let mut buf = vec![0.05f32; 512 * 2];
+        eng.process_interleaved(&mut buf);
+        assert!(buf.iter().all(|s| s.is_finite()));
+        drop(eng);
+
+        let broken = EngineMode::Hybrid {
+            model_bytes: Some(Arc::from(&b"not a model"[..])),
+            blend_alpha: 0.5,
+        };
+        assert!(!broken.is_valid());
+        assert!(MisoffEngine::with_mode(cfg, &broken).is_none());
+    }
+
+    #[test]
+    fn test_dsp_only_benchmark_suite_passes() {
+        let report = run_benchmark_suite_with_mode(&EngineMode::DspOnly);
+        assert!(report.all_passed);
     }
 }
