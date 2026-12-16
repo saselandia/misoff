@@ -3,6 +3,12 @@ use std::f32::consts::PI;
 use crate::erb::{ErbFilterbank, HOP_SIZE, NUM_BINS, NUM_ERB_BANDS};
 use crate::profile::{MisoffConfig, TriggerProfile, TriggerProfileId};
 
+/// Saliva click limiter: largest allowed jump over the bed (linear, 4 = +12 dB),
+/// bed time constant and fast-envelope release.
+const CLICK_MAX_RISE: f32 = 4.0;
+const CLICK_BED_TAU_S: f32 = 0.015;
+const CLICK_FAST_RELEASE_S: f32 = 0.003;
+
 /// Fraction of the base relief withdrawn in the ASMR profile while someone is talking.
 const TALK_RELIEF_CUT: f32 = 0.7;
 
@@ -85,6 +91,15 @@ pub struct SelectiveSuppressor {
     hf_env: f32,
     hf_env_attack: f32,
     hf_env_release: f32,
+    // Saliva/lip click limiter (> 2 kHz), active in the ASMR profile even while talking
+    click_lp_state: [f32; 2],
+    /// User intensity before music protection: clicks are limited relative to their bed,
+    /// so they stay softened over background music while drum hits rise from a loud bed.
+    pub click_intensity: f32,
+    click_fast_env: f32,
+    click_slow_env: f32,
+    click_fast_release: f32,
+    click_slow_alpha: f32,
     // Chewing-scene midrange transient shaper (450 Hz - 2 kHz crunch body)
     mid_lp_alpha: f32,
     mid_lp_state: [f32; 2],
@@ -122,6 +137,12 @@ impl SelectiveSuppressor {
             hf_env: 0.0,
             hf_env_attack: 1.0 - (-dt / 0.00025).exp(),
             hf_env_release: 1.0 - (-dt / 0.018).exp(),
+            click_lp_state: [0.0; 2],
+            click_intensity: 0.0,
+            click_fast_env: 0.0,
+            click_slow_env: 0.0,
+            click_fast_release: 1.0 - (-dt / CLICK_FAST_RELEASE_S).exp(),
+            click_slow_alpha: 1.0 - (-dt / CLICK_BED_TAU_S).exp(),
             mid_lp_alpha: 1.0 - (-2.0 * PI * 450.0 / sr).exp(),
             mid_lp_state: [0.0; 2],
             mid_fast_env: 0.0,
@@ -153,6 +174,9 @@ impl SelectiveSuppressor {
         self.velvet_hp_state.fill(0.0);
         self.velvet_env = 0.0;
         self.last_avg_attenuation_db = 0.0;
+        self.click_lp_state = [0.0; 2];
+        self.click_fast_env = 0.0;
+        self.click_slow_env = 0.0;
         self.mid_lp_state = [0.0; 2];
         self.mid_fast_env = 0.0;
         self.mid_slow_env = 0.0;
@@ -394,6 +418,54 @@ impl SelectiveSuppressor {
         &self.bin_gains
     }
 
+    /// Limits how far a sub-millisecond rise above 2 kHz can jump over the recent bed
+    /// (`CLICK_MAX_RISE`, tracked over `CLICK_BED_TAU_S`). Saliva and lip clicks last 1 - 4 ms
+    /// and usually fall in pauses, where the bed is near silence, so they lose most of their
+    /// energy. Sibilants and plosive bursts last longer, the bed catches up within a few
+    /// milliseconds and only their first edge is rounded, which keeps speech intelligible.
+    fn limit_clicks(
+        &mut self,
+        channels: usize,
+        hop_l: &mut [f32; HOP_SIZE],
+        hop_r: &mut [f32; HOP_SIZE],
+        depth: f32,
+        config: &MisoffConfig,
+    ) {
+        let depth = depth.clamp(0.0, 1.0);
+        let floor = config.naturalness_floor.max(0.10);
+        for i in 0..HOP_SIZE {
+            let xl = hop_l[i];
+            self.click_lp_state[0] += self.hf_lp_alpha * (xl - self.click_lp_state[0]);
+            let hpl = xl - self.click_lp_state[0];
+            let (peak, hpr) = if channels == 2 {
+                let xr = hop_r[i];
+                self.click_lp_state[1] += self.hf_lp_alpha * (xr - self.click_lp_state[1]);
+                let h = xr - self.click_lp_state[1];
+                (hpl.abs().max(h.abs()), h)
+            } else {
+                (hpl.abs(), 0.0)
+            };
+            let alpha = if peak > self.click_fast_env {
+                self.hf_env_attack
+            } else {
+                self.click_fast_release
+            };
+            self.click_fast_env += alpha * (peak - self.click_fast_env);
+            self.click_slow_env += self.click_slow_alpha * (peak - self.click_slow_env);
+            // Ignore near-silent detail (below about -66 dBFS).
+            if depth < 0.02 || self.click_fast_env < 5e-4 {
+                continue;
+            }
+            let limit = (CLICK_MAX_RISE * (self.click_slow_env + 2.5e-4) / self.click_fast_env)
+                .clamp(floor, 1.0);
+            let g = 1.0 - depth * (1.0 - limit);
+            hop_l[i] = self.click_lp_state[0] + hpl * g;
+            if channels == 2 {
+                hop_r[i] = self.click_lp_state[1] + hpr * g;
+            }
+        }
+    }
+
     /// Chewing-scene transient shaper for the 450 Hz - 2 kHz crunch body. Limits how far a
     /// fast onset can rise above the recent bed (~6 dB) instead of lowering the bed itself,
     /// so the scene keeps its natural level while crunches lose their sharpness. It acts only
@@ -518,6 +590,10 @@ impl SelectiveSuppressor {
             }
         }
 
+        if config.profile == TriggerProfileId::EatingAsmr {
+            let depth = self.click_intensity * self.bypass_blend;
+            self.limit_clicks(channels, hop_l, hop_r, depth, config);
+        }
         self.shape_mid_transients(channels, hop_l, hop_r, scene, speech_protect, config);
 
         // Optional Adaptive Velvet Comfort Floor (Savard et al. source-veiling in silent pauses)

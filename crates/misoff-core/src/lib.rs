@@ -465,6 +465,7 @@ impl MisoffEngine {
         }
 
         // 6. Free 2.67 ms pre-detected HF transient softening + optional Adaptive Velvet Comfort
+        self.suppressor.click_intensity = self.config.intensity;
         self.suppressor.soften_hf_transients_hop(
             ch,
             &mut self.out_hop_l,
