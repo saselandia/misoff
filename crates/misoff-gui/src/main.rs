@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
 
 use eframe::egui;
 use misoff_audio::{
@@ -7,7 +8,36 @@ use misoff_audio::{
     LiveSession, PresetStore, ProcessOptions, ProcessReport, UserPreset,
 };
 use misoff_core::profile::MisoffConfig;
-use misoff_core::{run_benchmark_suite, BenchmarkReport, TriggerProfileId};
+use misoff_core::{
+    run_benchmark_suite_with_mode, BenchmarkReport, EngineMode, MisoffNetV2, TriggerProfileId,
+    DEFAULT_NEURAL_BLEND,
+};
+
+/// Which trigger estimator the user picked for live, offline and benchmark processing.
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum EngineChoice {
+    /// DSP + embedded `MisoffNetV2` weights (default).
+    HybridEmbedded,
+    /// DSP + alternative `.misoffnet` weights loaded from disk.
+    HybridCustom,
+    /// Pure psychoacoustic DSP, no neural blending.
+    DspOnly,
+}
+
+/// Alternative `.misoffnet` weights already validated against the `MISOFFN2` format.
+struct CustomModel {
+    path: PathBuf,
+    bytes: Arc<[u8]>,
+}
+
+impl CustomModel {
+    fn file_name(&self) -> String {
+        self.path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.path.display().to_string())
+    }
+}
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Tab {
@@ -32,6 +62,11 @@ struct MisoffGuiApp {
     selected_output_idx: Option<usize>,
     session: Option<LiveSession>,
     live_status_err: Option<String>,
+    // Detection engine (hybrid / custom weights / DSP-only)
+    engine_choice: EngineChoice,
+    neural_blend: f32,
+    custom_model: Option<CustomModel>,
+    engine_msg: Option<(bool, String)>,
     // User presets
     preset_store: PresetStore,
     preset_name_input: String,
@@ -43,12 +78,15 @@ struct MisoffGuiApp {
     clip_dur_str: String,
     media_busy: bool,
     media_rx: Option<Receiver<Result<ProcessReport, String>>>,
-    media_report: Option<ProcessReport>,
+    media_report: Option<(ProcessReport, String)>,
     media_error: Option<String>,
     // Diagnostics / benchmark state
     bench_busy: bool,
     bench_rx: Option<Receiver<BenchmarkReport>>,
-    bench_report: Option<BenchmarkReport>,
+    bench_report: Option<(BenchmarkReport, String)>,
+    // Engine label captured when a background job was launched
+    media_engine_label: String,
+    bench_engine_label: String,
 }
 
 impl MisoffGuiApp {
@@ -73,6 +111,10 @@ impl MisoffGuiApp {
             selected_output_idx,
             session: None,
             live_status_err: None,
+            engine_choice: EngineChoice::HybridEmbedded,
+            neural_blend: DEFAULT_NEURAL_BLEND,
+            custom_model: None,
+            engine_msg: None,
             preset_store,
             preset_name_input: "Mi calibración".to_string(),
             preset_msg: None,
@@ -87,6 +129,89 @@ impl MisoffGuiApp {
             bench_busy: false,
             bench_rx: None,
             bench_report: None,
+            media_engine_label: String::new(),
+            bench_engine_label: String::new(),
+        }
+    }
+
+    fn engine_mode(&self) -> EngineMode {
+        match (self.engine_choice, &self.custom_model) {
+            (EngineChoice::DspOnly, _) => EngineMode::DspOnly,
+            (EngineChoice::HybridCustom, Some(m)) => EngineMode::Hybrid {
+                model_bytes: Some(Arc::clone(&m.bytes)),
+                blend_alpha: self.neural_blend,
+            },
+            _ => EngineMode::Hybrid {
+                model_bytes: None,
+                blend_alpha: self.neural_blend,
+            },
+        }
+    }
+
+    fn engine_label(&self) -> String {
+        match (self.engine_choice, &self.custom_model) {
+            (EngineChoice::DspOnly, _) => "Solo DSP".to_string(),
+            (EngineChoice::HybridCustom, Some(m)) => format!(
+                "Híbrido • {} ({:.0}% neuronal)",
+                m.file_name(),
+                self.neural_blend * 100.0
+            ),
+            _ => format!(
+                "Híbrido • MisoffNetV2 embebido ({:.0}% neuronal)",
+                self.neural_blend * 100.0
+            ),
+        }
+    }
+
+    fn pick_custom_model(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Pesos MisoffNetV2", &["misoffnet"])
+            .pick_file()
+        else {
+            return;
+        };
+        match std::fs::read(&path) {
+            Ok(bytes) if MisoffNetV2::from_bytes(&bytes).is_some() => {
+                let model = CustomModel {
+                    path,
+                    bytes: Arc::from(bytes),
+                };
+                self.engine_msg = Some((false, format!("Modelo «{}» cargado.", model.file_name())));
+                self.custom_model = Some(model);
+                self.set_engine_choice(EngineChoice::HybridCustom);
+            }
+            Ok(_) => {
+                self.engine_msg = Some((
+                    true,
+                    format!(
+                        "«{}» no es un modelo MisoffNetV2 válido (cabecera MISOFFN2 o tamaño incorrecto). Se mantiene el motor actual.",
+                        path.display()
+                    ),
+                ));
+            }
+            Err(e) => {
+                self.engine_msg =
+                    Some((true, format!("No se pudo leer «{}»: {e}", path.display())));
+            }
+        }
+    }
+
+    fn set_engine_choice(&mut self, choice: EngineChoice) {
+        if choice == EngineChoice::HybridCustom && self.custom_model.is_none() {
+            return;
+        }
+        if self.engine_choice != choice {
+            self.engine_choice = choice;
+            self.restart_live_if_running();
+        }
+    }
+
+    /// The estimator is fixed when an engine is built, so a running session is restarted
+    /// (same mode, devices and calibration) to apply a new engine choice.
+    fn restart_live_if_running(&mut self) {
+        if self.session.is_some() {
+            self.toggle_live();
+            self.toggle_live();
         }
     }
 
@@ -151,7 +276,7 @@ impl MisoffGuiApp {
             .and_then(|i| self.devices.outputs.get(i))
             .map(|d| d.id.clone());
         let cfg = self.current_config();
-        match LiveSession::start(self.mode, in_dev, out_dev, cfg) {
+        match LiveSession::start_with_engine(self.mode, in_dev, out_dev, cfg, self.engine_mode()) {
             Ok(sess) => {
                 self.session = Some(sess);
                 self.live_status_err = None;
@@ -169,7 +294,7 @@ impl MisoffGuiApp {
                 self.media_rx = None;
                 match res {
                     Ok(rep) => {
-                        self.media_report = Some(rep);
+                        self.media_report = Some((rep, self.media_engine_label.clone()));
                         self.media_error = None;
                     }
                     Err(e) => {
@@ -182,7 +307,7 @@ impl MisoffGuiApp {
             if let Ok(rep) = rx.try_recv() {
                 self.bench_busy = false;
                 self.bench_rx = None;
-                self.bench_report = Some(rep);
+                self.bench_report = Some((rep, self.bench_engine_label.clone()));
             }
         }
         if let Some(sess) = &mut self.session {
@@ -225,14 +350,10 @@ impl eframe::App for MisoffGuiApp {
                             .color(egui::Color32::from_rgb(120, 210, 175)),
                     );
                     let (status_txt, status_col) = match &self.session {
-                        Some(_) if self.bypass => (
-                            "En pausa (Bypass)",
-                            egui::Color32::from_rgb(225, 190, 110),
-                        ),
-                        Some(_) => (
-                            "Protección activa",
-                            egui::Color32::from_rgb(110, 220, 175),
-                        ),
+                        Some(_) if self.bypass => {
+                            ("En pausa (Bypass)", egui::Color32::from_rgb(225, 190, 110))
+                        }
+                        Some(_) => ("Protección activa", egui::Color32::from_rgb(110, 220, 175)),
                         None => ("Detenido", egui::Color32::from_rgb(150, 160, 165)),
                     };
                     ui.label(egui::RichText::new(format!("● {status_txt}")).color(status_col));
@@ -314,6 +435,9 @@ impl MisoffGuiApp {
                 );
             }
         });
+
+        ui.add_space(8.0);
+        self.ui_engine_group(ui);
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -523,6 +647,7 @@ impl MisoffGuiApp {
             ui.label(egui::RichText::new("Telemetría en vivo y salud auditiva").strong());
             if let Some(sess) = &self.session {
                 let (tel, sys_lat) = sess.telemetry();
+                ui.label(format!("Motor activo: {}", self.engine_label()));
                 ui.horizontal(|ui| {
                     ui.label("Alivio activo:");
                     ui.add(
@@ -561,6 +686,75 @@ impl MisoffGuiApp {
                     egui::RichText::new("Pulsa «Activar alivio en vivo» para ver la telemetría.")
                         .weak(),
                 );
+            }
+        });
+    }
+
+    fn ui_engine_group(&mut self, ui: &mut egui::Ui) {
+        ui.group(|ui| {
+            ui.label(egui::RichText::new("Motor de detección").strong());
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .selectable_label(
+                        self.engine_choice == EngineChoice::HybridEmbedded,
+                        "Híbrido (MisoffNetV2 embebido)",
+                    )
+                    .on_hover_text("DSP psicoacústico + red neuronal causal entrenada (168 KB).")
+                    .clicked()
+                {
+                    self.set_engine_choice(EngineChoice::HybridEmbedded);
+                }
+                let custom_label = match &self.custom_model {
+                    Some(m) => format!("Híbrido ({})", m.file_name()),
+                    None => "Híbrido (modelo propio)".to_string(),
+                };
+                let custom_resp = ui.add_enabled(
+                    self.custom_model.is_some(),
+                    egui::SelectableLabel::new(
+                        self.engine_choice == EngineChoice::HybridCustom,
+                        custom_label,
+                    ),
+                );
+                if custom_resp.clicked() {
+                    self.set_engine_choice(EngineChoice::HybridCustom);
+                }
+                if ui
+                    .selectable_label(self.engine_choice == EngineChoice::DspOnly, "Solo DSP")
+                    .on_hover_text("Sin red neuronal: estimador psicoacústico puro, menor uso de CPU.")
+                    .clicked()
+                {
+                    self.set_engine_choice(EngineChoice::DspOnly);
+                }
+                if ui.button("Cargar .misoffnet...").clicked() {
+                    self.pick_custom_model();
+                }
+            });
+
+            ui.add_enabled_ui(self.engine_choice != EngineChoice::DspOnly, |ui| {
+                let resp = ui.add(
+                    egui::Slider::new(&mut self.neural_blend, 0.0..=1.0)
+                        .text("Mezcla neuronal")
+                        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                );
+                // Applying a blend means rebuilding the engine: only restart when the user lets go.
+                if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                    self.restart_live_if_running();
+                }
+            });
+
+            let hint = if self.session.is_some() {
+                "Cambiar de motor reinicia el alivio en vivo unos instantes con la misma calibración."
+            } else {
+                "Se aplica al alivio en vivo, al Probador Seguro y al benchmark."
+            };
+            ui.label(egui::RichText::new(hint).small().weak());
+            if let Some((is_err, msg)) = &self.engine_msg {
+                let col = if *is_err {
+                    egui::Color32::from_rgb(235, 120, 120)
+                } else {
+                    egui::Color32::from_rgb(130, 215, 175)
+                };
+                ui.colored_label(col, egui::RichText::new(msg).small());
             }
         });
     }
@@ -634,9 +828,9 @@ impl MisoffGuiApp {
                     config: self.current_config(),
                     start_sec: start,
                     duration_sec: dur,
-                    model_path: None,
-                    model_blend: 0.5,
+                    engine: self.engine_mode(),
                 };
+                self.media_engine_label = self.engine_label();
                 let (tx, rx) = mpsc::channel();
                 self.media_rx = Some(rx);
                 self.media_busy = true;
@@ -656,10 +850,11 @@ impl MisoffGuiApp {
             );
         }
 
-        if let Some(rep) = &self.media_report {
+        if let Some((rep, engine_label)) = &self.media_report {
             ui.add_space(8.0);
             ui.group(|ui| {
                 ui.label(egui::RichText::new("Informe objetivo de verificación").strong());
+                ui.label(format!("Motor: {engine_label}"));
                 ui.label(format!("Duración procesada: {:.2} s", rep.duration_sec));
                 ui.label(format!(
                     "Detonantes detectados: {:.1}% de frames",
@@ -701,7 +896,7 @@ impl MisoffGuiApp {
             ui.label("• Pre-detección gratuita intra-hop (2.67 ms) + separación causal Transitorio/Tonal.");
             ui.label("• Limitador True-Peak 4x (ITU-R BS.1770-4) + Anti-Shock TTTS + Dosis WHO-ITU H.870.");
             ui.label("• Piso de naturalidad anti-muteo + Micro-velo cálido adaptativo opcional.");
-            ui.label("• Motor híbrido activo: DSP psicoacústico + MisoffNetV2 entrenado (168 KB embebido, 0 MB VRAM).");
+            ui.label(format!("• Motor seleccionado: {} (se cambia en la pestaña En Vivo).", self.engine_label()));
         });
 
         ui.add_space(8.0);
@@ -717,15 +912,18 @@ impl MisoffGuiApp {
                 let (tx, rx) = mpsc::channel();
                 self.bench_rx = Some(rx);
                 self.bench_busy = true;
+                self.bench_engine_label = self.engine_label();
+                let mode = self.engine_mode();
                 std::thread::spawn(move || {
-                    let _ = tx.send(run_benchmark_suite());
+                    let _ = tx.send(run_benchmark_suite_with_mode(&mode));
                 });
             }
         });
 
-        if let Some(rep) = &self.bench_report {
+        if let Some((rep, engine_label)) = &self.bench_report {
             ui.add_space(8.0);
             ui.group(|ui| {
+                ui.label(format!("Motor: {engine_label}"));
                 ui.label(format!(
                     "Latencia algorítmica: {:.2} ms | RTF: {:.5} ({:.2}% de 1 núcleo) | Global: {}",
                     rep.algorithmic_latency_ms,
