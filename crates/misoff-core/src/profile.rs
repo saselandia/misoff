@@ -121,6 +121,18 @@ impl TriggerProfileId {
         }
     }
 
+    /// Every profile, including the superseded ones still reachable through the CLI,
+    /// stored presets and the C ABI. Safety tests iterate over this list.
+    pub const EVERY: [Self; 7] = [
+        Self::EatingMouth,
+        Self::BreathingSniff,
+        Self::ClicksTapping,
+        Self::Balanced,
+        Self::VoiceCloseMic,
+        Self::SubBassImpact,
+        Self::EatingAsmr,
+    ];
+
     /// Profiles offered in the UI. `EatingMouth` and `BreathingSniff` are superseded by
     /// `EatingAsmr` and kept only so stored presets, the CLI and the C ABI (IDs 0 and 1)
     /// keep working.

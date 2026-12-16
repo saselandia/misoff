@@ -336,11 +336,19 @@ impl HearingSafetyChain {
         let mut hist_r = self.tp_hist[1];
         for m in 0..TP_PREVIEW {
             let sanitize = |v: f32| if v.is_finite() { v } else { 0.0 };
-            let yl = if m < n_prev { sanitize(next_l[m]) * self.shock_gain } else { 0.0 };
+            let yl = if m < n_prev {
+                sanitize(next_l[m]) * self.shock_gain
+            } else {
+                0.0
+            };
             self.pre_preview[0][m] = yl;
             let mut d = hist_l.push_peak(&self.tp_coeffs, yl);
             if stereo {
-                let yr = if m < n_prev { sanitize(next_r[m]) * self.shock_gain } else { 0.0 };
+                let yr = if m < n_prev {
+                    sanitize(next_r[m]) * self.shock_gain
+                } else {
+                    0.0
+                };
                 self.pre_preview[1][m] = yr;
                 d = d.max(hist_r.push_peak(&self.tp_coeffs, yr));
             }
@@ -491,7 +499,11 @@ impl TpHistory {
     /// skipped: it was already counted as `|sample|` when that sample was pushed.
     #[inline]
     fn push_peak(&mut self, coeffs: &[[f32; TP_TAPS]; TP_OS], sample: f32) -> f32 {
-        self.pos = if self.pos == 0 { TP_TAPS - 1 } else { self.pos - 1 };
+        self.pos = if self.pos == 0 {
+            TP_TAPS - 1
+        } else {
+            self.pos - 1
+        };
         self.buf[self.pos] = sample;
         self.buf[self.pos + TP_TAPS] = sample;
         let w = &self.buf[self.pos..self.pos + TP_TAPS];

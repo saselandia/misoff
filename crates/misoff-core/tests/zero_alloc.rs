@@ -133,7 +133,7 @@ fn assert_zero_alloc(label: &str, mut engine: MisoffEngine, channels: usize, tog
 #[test]
 fn process_interleaved_never_touches_the_heap() {
     for &channels in &[1usize, 2] {
-        for &profile in &TriggerProfileId::ALL {
+        for &profile in &TriggerProfileId::EVERY {
             for &(anti_feedback, velvet) in &[(false, 0.0f32), (true, 1.0)] {
                 let cfg = MisoffConfig {
                     channels,
@@ -168,7 +168,7 @@ fn reset_and_profile_switch_do_not_touch_the_heap() {
     let mut engine = MisoffEngine::new(MisoffConfig::default());
     let mut buf = test_input(4_096, 2);
     let events = heap_events_during(|| {
-        for &profile in &TriggerProfileId::ALL {
+        for &profile in &TriggerProfileId::EVERY {
             engine.update_config(MisoffConfig {
                 profile,
                 ..MisoffConfig::default()
