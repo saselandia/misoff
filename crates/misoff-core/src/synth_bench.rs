@@ -688,7 +688,13 @@ mod tests {
             assert!(aligned
                 .iter()
                 .all(|v| v.is_finite() && v.abs() <= db_to_linear(-1.0)));
-            to_dbfs(rms_and_peak(aligned).0)
+            // Long signals are measured after the ~2 s resume guard of a fresh engine.
+            let steady = if aligned.len() > 4 * 48_000 {
+                &aligned[2 * 48_000..]
+            } else {
+                aligned
+            };
+            to_dbfs(rms_and_peak(steady).0)
         };
         let intensive = TriggerProfileId::EatingAsmr;
         for signal in [
@@ -700,7 +706,7 @@ mod tests {
             let loss = to_dbfs(rms_and_peak(&signal).0) - run(&signal, intensive);
             assert!(loss.abs() < 0.5, "Clean signal loss: {loss} dB");
         }
-        let crunch = gen_chewing_crunch_triggers(48_000, 2.0);
+        let crunch = gen_chewing_crunch_triggers(48_000, 5.0);
         let standard = run(&crunch, TriggerProfileId::EatingMouth);
         let reduced = run(&crunch, intensive);
         assert!(

@@ -36,6 +36,14 @@ pub const EMBEDDED_MODEL_V2: &[u8] = include_bytes!("../models/misoff_default_v2
 /// Distilled V3 weights for the same causal MISOFFN2 architecture.
 pub const EMBEDDED_MODEL_V3: &[u8] = include_bytes!("../models/misoff_default_v3.misoffnet");
 pub const DEFAULT_NEURAL_BLEND: f32 = 0.50;
+/// Resume guard: silence threshold (about -80 dBFS RMS, a paused player rather than a quiet room), pause length that arms it,
+/// decay time once audio resumes, and the share of relief held back right after a pause.
+const RESUME_SILENCE_RMS: f32 = 1e-4;
+const RESUME_AFTER_SILENCE_S: f32 = 0.5;
+const RESUME_GUARD_TAU_S: f32 = 0.3;
+const RESUME_HOLD_S: f32 = 1.2;
+const RESUME_GUARD_DEPTH: f32 = 0.9;
+
 /// High-over-low band tilt (dB) above which an impulse is treated as a voiceless mouth click.
 const DRY_CLICK_TILT_DB: f32 = 12.0;
 
@@ -115,6 +123,9 @@ pub struct MisoffEngine {
     estimator: Box<dyn TriggerEstimator>,
     suppressor: SelectiveSuppressor,
     music: MusicContext,
+    silence_s: f32,
+    resume_guard: f32,
+    resume_age_s: f32,
     safety: HearingSafetyChain,
     fft_fwd: Arc<dyn Fft<f32>>,
     fft_inv: Arc<dyn Fft<f32>>,
@@ -213,6 +224,10 @@ impl MisoffEngine {
             estimator,
             suppressor,
             music: MusicContext::default(),
+            // Start armed: the very first audio after creation is a resume too.
+            silence_s: 1.0,
+            resume_guard: 0.0,
+            resume_age_s: 0.0,
             safety,
             fft_fwd,
             fft_inv,
@@ -285,6 +300,8 @@ impl MisoffEngine {
         self.estimator.reset();
         self.suppressor.reset();
         self.music = MusicContext::default();
+        self.silence_s = 1.0;
+        self.resume_guard = 0.0;
         self.safety.reset();
         self.in_ring_l.fill(0.0);
         self.in_ring_r.fill(0.0);
@@ -400,6 +417,30 @@ impl MisoffEngine {
             music_protection = protection;
             relief.intensity *= 1.0 - 0.99 * protection;
             relief.comfort_velvet_level *= 1.0 - protection;
+
+            // Resume guard: after a pause the detectors, the music context and the neural
+            // state need about a second of audio to settle, and in the meantime they mistook
+            // a resuming song or voice for chewing (up to 12 - 18 dB of muffling). Hold most of
+            // the relief back while they settle. The click limiter keeps working meanwhile.
+            let hop_s = HOP_SIZE as f32 / self.config.sample_rate as f32;
+            if self.features.frame_rms < RESUME_SILENCE_RMS {
+                self.silence_s += hop_s;
+            } else {
+                if self.silence_s > RESUME_AFTER_SILENCE_S {
+                    self.resume_guard = 1.0;
+                    self.resume_age_s = 0.0;
+                }
+                self.silence_s = 0.0;
+                self.resume_age_s += hop_s;
+                // Release early once music or talk has been recognised (they are protected
+                // from then on); otherwise hold until the detectors have settled.
+                let settled = protection > 0.5 || self.suppressor.speech_presence() > 0.45;
+                if settled || self.resume_age_s > RESUME_HOLD_S {
+                    let tau = if settled { 0.15 } else { RESUME_GUARD_TAU_S };
+                    self.resume_guard *= (-hop_s / tau).exp();
+                }
+            }
+            relief.intensity *= 1.0 - RESUME_GUARD_DEPTH * self.resume_guard;
         }
 
         // 4. Selective stereo-linked ERB + tonal/transient bin gains + howling safety guard

@@ -269,6 +269,11 @@ impl SelectiveSuppressor {
         lp - self.velvet_hp_state[ch]
     }
 
+    /// Slow talk evidence in [0, 1] (see `update_speech_presence`).
+    pub fn speech_presence(&self) -> f32 {
+        self.speech_presence
+    }
+
     /// Feeds causal voicing (70 - 800 Hz), syllabic context, the normalized pitch estimate
     /// and, when a neural model runs, its learned voice evidence for the current hop.
     ///
