@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'">
+<title>Misoff · Prueba de escucha</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef3f1;color:#163836;font:16px/1.45 system-ui,sans-serif}
+main{width:min(740px,94%);margin:24px auto}header,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{margin-bottom:18px}strong{font-size:21px;letter-spacing:-.7px}strong:before{content:"";display:inline-block;width:7px;height:20px;vertical-align:middle;border-radius:6px;background:#128071;margin:0 12px 0 7px;box-shadow:-7px 0 0 -2px #128071,7px 0 0 -2px #128071}
+small,.hint{color:#496762;font-size:14px}h1,h2,p{margin:0 0 10px}h1{font-size:clamp(23px,4vw,30px);letter-spacing:-.8px}h2{font-size:19px}
+section{padding:22px;border-radius:20px;background:white;margin:14px 0;border:1px solid #d6e3df}
+button,select,textarea{font:inherit;color:inherit;border:1px solid #b8cdca;background:white;border-radius:11px;padding:10px 14px;min-height:44px}
+button,select,input{cursor:pointer}button{font-weight:600}button:hover{border-color:#087568}button:disabled{opacity:.48;cursor:default}
+.primary,[aria-pressed=true]{background:#08675e;color:white;border-color:#08675e}
+button:focus-visible,select:focus-visible,textarea:focus-visible,input:focus-visible{outline:3px solid #db9037;outline-offset:3px}
+select{flex:1;min-width:0;font-weight:600}nav button{font-size:20px;padding:5px 16px}
+.player{background:#153e3d;color:#fff;border:0}.player small{color:#c1dfd9}.player button{color:white;background:#23514f;border-color:#558480}
+.player [aria-pressed=true],#play{background:#b4edda;color:#103e39;border-color:#b4edda}
+#stop{background:#ffdfd7;color:#632d25;border-color:#ffdfd7}
+.mode button,#play,#stop{flex:1}.mode{margin-bottom:14px}
+input[type=range]{accent-color:#b4edda;width:100%;margin:6px 0;height:26px}#volume{flex:1;min-width:50px}
+.score{display:grid;grid-template-columns:repeat(10,1fr);gap:5px;margin:12px 0 4px}.score button{padding:7px 0}
+textarea{width:100%;resize:vertical;min-height:70px;margin-top:8px}label{font-weight:600}
+#mark{font-size:14px;padding:7px 10px}#marks button{font-size:14px;min-height:32px;margin:4px;padding:4px 8px}#notes{margin-top:16px}
+footer{padding:0 5px 25px}#msg{min-height:22px;margin-top:6px}#clock{font-variant-numeric:tabular-nums}
+@media(max-width:530px){section{padding:15px}main{margin:14px auto}.score{grid-template-columns:repeat(5,1fr)}.row.wrap{flex-wrap:wrap}nav{gap:5px}nav button{padding:6px 11px}select{padding:9px 5px}#save{width:100%}}
+progress{width:100%;height:8px;accent-color:#087568;display:block;margin:7px 0 12px}
+header{margin-bottom:6px}#advance{width:100%;margin-top:12px;padding:13px}
+#draft{display:block;margin:5px 0 10px}#draft.warn{color:#953d12;font-weight:600}
+#msg:empty{display:none}#msg:not(:empty){padding:12px;background:#d7eee6;border-radius:10px}
+#save,#reset{font-size:14px}#save{width:auto}#summary{font-size:14px}
+#reset{margin-top:14px}#comment{min-height:56px}section{padding:16px;margin:10px 0}
+#notes{margin-top:8px}.mode{margin-bottom:8px}#scores{margin-top:6px}
+</style>
+<main>
+<header><strong>Misoff</strong><small id="count">0 de 14 valoraciones</small></header>
+<progress id="progress" max="14" value="0" aria-label="Valoraciones completadas"></progress>
+<h1>Prueba de escucha</h1>
+<p class="hint">Hay 7 fragmentos de 15 s por versión. Empieza por V5 a volumen bajo y desactiva cualquier filtro Misoff en vivo. Puedes saltar fragmentos o dejar notas en blanco. Si algo te molesta, pulsa <b>Parar</b> o Esc de inmediato y omite ese fragmento.</p>
+<small id="draft" role="status"></small><nav><button id="prev" aria-label="Fragmento anterior">‹</button><select id="clip" aria-label="Fragmento"></select><button id="next" aria-label="Fragmento siguiente">›</button></nav>
+<section class="player">
+<div class="row mode"><button id="a">V5</button><button id="b">V5.1</button></div>
+<div class="row wrap"><button id="original" disabled>Sin filtro (opcional)</button><small id="original-help"></small></div>
+<div class="row"><small id="status" role="status">Preparando audio…</small><span id="clock">0,0 / 15 s</span></div>
+<input type="range" id="seek" min="0" max="15" step=".01" value="0" aria-label="Segundo del fragmento">
+<div class="row"><button id="play" disabled>▶ Escuchar</button><button id="stop">■ Parar</button></div>
+<div class="row"><small>Volumen</small><input type="range" id="volume" min="0" max="100" value="25" aria-label="Volumen"><small id="vol">25 %</small></div>
+<small>Perfil de masticación, saliva y respiración al 100 %.</small>
+</section>
+<section>
+<h2 id="question"></h2>
+<p class="hint" id="score-help"></p>
+<div class="score" id="scores" role="group" aria-label="Alivio de 1 a 10"></div>
+<div class="row"><small id="score-low"></small><small id="score-high"></small></div>
+<div class="row wrap" id="notes"><label for="comment">Comentario opcional</label><button id="mark">Marcar segundo</button></div>
+<div id="marks"></div>
+<textarea id="comment" rows="2" placeholder="¿Qué notaste en ese momento? Evita incluir datos personales."></textarea>
+<small>Marcar pausa el audio. Toca una marca para quitarla.</small>
+<div class="row"><small id="summary"></small></div>
+<button class="primary" id="advance"></button>
+</section>
+<footer>
+<div id="msg" role="status"></div>
+<div class="row wrap"><button id="save">Descargar TXT parcial</button><small>Solo tú decides si lo compartes.</small></div>
+<p class="hint">Al descargar el TXT, tu navegador suele guardarlo en Descargas o preguntarte dónde guardarlo. Envía tú ese archivo a la persona que te pasó la prueba. El borrador queda en este navegador. Si compartes el equipo, borra tus respuestas después de guardar el TXT.</p>
+<details><summary>Ver o copiar resultados</summary><textarea id="copy" aria-label="Resultados en texto" readonly rows="8"></textarea></details>
+<button id="reset">Borrar respuestas y empezar de nuevo</button></footer>
+</main>
+<script>
+'use strict';
+const names=['Habla · Fricción','Habla · Estallido 1','Habla · Vibración','Habla · Estallido 2','Cocinero · Saliva','Comida · Crujidos','Música'];
+const versions=['V5','V5.1','Sin filtro'], $=id=>document.getElementById(id);
+const filteredCount=2*names.length;
+const empty=()=>Array.from({length:names.length*versions.length},()=>({score:null,text:'',marks:[],played:false,completed:false}));
+let entries=empty(),finished=false;
+const key='misoff-listening-comparison:'+location.pathname;
+let writable=true,restored=false;
+function restore(){
+ try{
+  const raw=localStorage.getItem(key);if(!raw)return;
+  const d=JSON.parse(raw);
+  if(!Array.isArray(d.entries)||d.entries.length!==entries.length||!d.entries.every(v=>
+    (v.score===null||Number.isInteger(v.score)&&v.score>=1&&v.score<=10)&&
+    typeof v.text==='string'&&typeof v.played==='boolean'&&typeof v.completed==='boolean'&&Array.isArray(v.marks)&&
+    v.marks.every(t=>Number.isFinite(t)&&t>=0&&t<=15))||
+    !Number.isInteger(d.clip)||d.clip<0||d.clip>=names.length||![0,1,2].includes(d.mode))throw Error();
+  entries=d.entries;clip=d.clip;mode=d.mode;finished=d.finished===true;restored=true;
+ }catch{writable=false}
+}
+function persist(){
+ try{
+  if(!writable)throw Error();
+  localStorage.setItem(key,JSON.stringify({entries,clip,mode,finished}));
+  $('draft').className='';
+  $('draft').textContent=restored?'✓ Respuestas recuperadas en este navegador':'✓ Guardado en este navegador';
+  restored=false;
+ }catch{
+  $('draft').className='warn';
+  $('draft').textContent='Sin guardado local. Descarga el TXT antes de cerrar o recargar.';
+ }
+}
+let clip=0,mode=0,offset=0,ctx,gain,source,started,buffer,request=0;
+const entry=(c,m)=>entries[versions.length*c+m];
+const current=()=>entry(clip,mode),sec=n=>n.toFixed(1).replace('.',',')+' s';
+const canHearOriginal=c=>entry(c,0).completed||entry(c,1).completed;
+const filteredScores=()=>entries.filter((v,i)=>i%versions.length<2&&v.score!==null).length;
+const nextIsV51=()=>mode===0||mode===2&&!entry(clip,1).completed;
+const canFinish=()=>clip===names.length-1&&!nextIsV51()||filteredScores()===filteredCount;
+function report(){
+ const lines=['Misoff · Prueba de escucha', 'Fecha de exportación: '+new Date().toLocaleString('es-ES'),
+ 'Valoraciones de las versiones filtradas: '+filteredScores()+' de '+filteredCount,'Perfil de masticación, saliva y respiración al 100 % · 15 s por corte',
+ 'V5 y V5.1: alivio. 1 = sin alivio, 10 = alivio total.',
+ 'Sin filtro (opcional): malestar. 1 = nada de malestar, 10 = mucho malestar.',
+ 'Las marcas indican segundos desde el comienzo del fragmento.'];
+ entries.forEach((v,i)=>{
+  const m=i%versions.length;
+  if(m===0)lines.push('',(1+i/versions.length)+'. '+names[i/versions.length]);
+  lines.push(versions[m]+' · '+(v.played?'Reproducción iniciada':'Sin reproducir')+' · '+(v.score===null?'Sin puntuar':v.score+'/10'));
+  if(v.marks.length)lines.push('  Marcas: '+v.marks.map(sec).join(' · '));
+  lines.push('  Comentario: '+(v.text.trim().replaceAll('\n','\r\n    ')||'Sin comentario'));
+ });
+ return lines.join('\r\n');
+}
+function update(edited=false){
+ if(edited)finished=false;
+ const n=filteredScores();
+ $('progress').value=n;
+ $('advance').textContent=finished?'Volver a descargar el TXT':canFinish()?'Finalizar y descargar TXT':nextIsV51()?'Siguiente · Escuchar V5.1 →':'Siguiente fragmento →';
+ $('save').textContent='Descargar TXT'+(finished?'':' parcial');
+ persist();
+ $('count').textContent=n+' de '+filteredCount+' valoraciones filtradas';
+ $('summary').textContent=versions.slice(0,2).map((v,i)=>v+' · '+(entry(clip,i).score??'—')+'/10').join('　');
+ $('copy').value=report();$('msg').textContent=finished?'Prueba finalizada. Si necesitas otra copia, vuelve a descargar el TXT.':'';
+}
+function render(edited=false){
+ $('clip').value=clip;$('prev').disabled=clip===0;$('next').disabled=clip===6;
+ ['a','b','original'].forEach((id,i)=>$(id).setAttribute('aria-pressed',mode===i));
+ const original=mode===2;
+ $('original').disabled=!canHearOriginal(clip);
+ $('original-help').textContent=canHearOriginal(clip)?'Puede contener sonidos molestos. Puedes omitirlo.':'Disponible tras terminar una versión filtrada de este fragmento.';
+ $('question').textContent=original?'¿Cuánto te ha molestado el audio sin filtro?':'¿Cuánto alivio te ha dado '+versions[mode]+'?';
+ $('score-help').textContent=original?'Puntúa solo si decidiste escucharlo.':'Compara con lo que sueles oír sin filtro. Si no lo sabes, déjalo en blanco.';
+ $('score-low').textContent=original?'1 · Nada de malestar':'1 · Sin alivio';
+ $('score-high').textContent=original?'10 · Mucho malestar':'10 · Alivio total';
+ $('scores').setAttribute('aria-label',original?'Malestar de 1 a 10':'Alivio de 1 a 10');
+ [...$('scores').children].forEach((b,i)=>b.setAttribute('aria-pressed',current().score===i+1));
+ $('comment').value=current().text;
+ $('marks').replaceChildren(...current().marks.map((m,i)=>{
+  const b=document.createElement('button');b.textContent=sec(m)+' ×';b.onclick=()=>{current().marks.splice(i,1);render(true)};return b;
+ }));update(edited);
+}
+function position(){return source?Math.min(15,Math.max(0,ctx.currentTime-started)):offset}
+function clock(){const p=position();$('clock').textContent=sec(p).replace(' s','')+' / 15 s';$('seek').value=p;$('mark').textContent='Marcar '+sec(p)}
+function pause(){
+ if(source){offset=position();source.onended=null;source.stop();source.disconnect();source=null}
+ $('play').textContent=offset>=15?'▶ Repetir':offset?'▶ Continuar':'▶ Escuchar';
+ if(buffer)$('status').textContent=offset>=15?'Finalizado':offset?'En pausa':'Listo';clock();
+}
+async function load(c,m){
+ pause();if(clip!==c||m===2)offset=0;clip=c;mode=m===2&&!canHearOriginal(c)?0:m;render();clock();
+ const token=++request;buffer=null;$('play').disabled=true;$('status').textContent='Preparando audio…';
+ try{
+  if(!ctx){ctx=new AudioContext();gain=ctx.createGain();gain.gain.value=+$('volume').value/100;gain.connect(ctx.destination)}
+  const data=Uint8Array.from(atob(audio[clip][mode]),x=>x.charCodeAt(0));
+  const decoded=await ctx.decodeAudioData(data.buffer);
+  if(token!==request)return;
+  if(Math.abs(decoded.duration-15)>.001)throw Error();
+  buffer=decoded;$('play').disabled=false;pause();
+ }catch(e){if(token===request)$('status').textContent='No se pudo cargar. Abre el archivo en Firefox o Chrome.'}
+}
+$('play').onclick=()=>{
+ if(source)return pause();
+ if(!buffer)return;
+ if(offset>=15)offset=0;
+ ctx.resume();source=ctx.createBufferSource();source.buffer=buffer;source.connect(gain);
+ started=ctx.currentTime-offset;source.onended=()=>{
+  source.disconnect();source=null;offset=15;current().completed=true;pause();
+  $('original').disabled=!canHearOriginal(clip);
+  $('original-help').textContent='Puede contener sonidos molestos. Puedes omitirlo.';
+  persist();
+ };
+ source.start(0,offset);if(!current().played){current().played=true;update(true)}$('play').textContent='Ⅱ Pausa';$('status').textContent='Escuchando '+versions[mode];
+};
+$('stop').onclick=pause;
+$('seek').oninput=e=>{const p=+e.target.value;pause();offset=p;pause()};
+$('volume').oninput=e=>{if(gain)gain.gain.value=e.target.value/100;$('vol').textContent=e.target.value+' %'};
+document.onkeydown=e=>{if(e.key==='Escape')pause()};
+document.onvisibilitychange=()=>{if(document.hidden)pause()};
+window.onpagehide=pause;
+names.forEach((n,i)=>$('clip').add(new Option((i+1)+' / 7　'+n,i)));
+$('clip').onchange=e=>load(+e.target.value,0);
+$('prev').onclick=()=>load(clip-1,0);$('next').onclick=()=>load(clip+1,0);
+$('a').onclick=()=>{if(mode!==0)load(clip,0)};$('b').onclick=()=>{if(mode!==1)load(clip,1)};
+$('original').onclick=()=>{if(mode!==2&&canHearOriginal(clip))load(clip,2)};
+for(let i=1;i<=10;i++){
+ const b=document.createElement('button');b.textContent=i;
+ b.onclick=()=>{current().score=current().score===i?null:i;render(true)};$('scores').append(b);
+}
+$('comment').oninput=e=>{current().text=e.target.value;update(true)};
+$('mark').onclick=()=>{pause();const marks=current().marks,t=Math.round(offset*10)/10;
+ if(!marks.includes(t))marks.push(t);render(true);$('comment').focus()};
+function download(){
+ pause();$('copy').value=report();const link=document.createElement('a');
+ link.href=URL.createObjectURL(new Blob(['\uFEFF',$('copy').value],{type:'text/plain;charset=utf-8'}));
+ link.download='Misoff-'+(finished?'resultados':'parcial')+'-'+new Date().toISOString().replace(/[:.]/g,'-')+'.txt';document.body.append(link);link.click();link.remove();
+ setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+ $('msg').textContent=(finished?'Gracias por participar. ':'')+'Busca el TXT en Descargas o en la ubicación que hayas elegido. Envía ese archivo a la persona que te pasó la prueba.';
+ $('msg').scrollIntoView({block:'nearest'});
+}
+$('save').onclick=download;
+$('advance').onclick=()=>{
+ if(finished||canFinish()){
+  finished=true;update();download();return;
+ }
+ pause();offset=0;
+ if(nextIsV51())load(clip,1);
+ else load(clip+1,0);
+ $('clip').scrollIntoView({block:'start'});$('play').focus({preventScroll:true});
+};
+$('reset').onclick=()=>{
+ pause();
+ if(!confirm('¿Borrar todas las respuestas de este navegador? Los TXT descargados se conservarán.'))return;
+ try{localStorage.removeItem(key);writable=true}catch{writable=false}
+ entries=empty();finished=false;offset=0;restored=false;
+ $('volume').value=25;$('volume').dispatchEvent(new Event('input'));
+ load(0,0);window.scrollTo(0,0);
+};
+setInterval(()=>{if(source)clock()},60);
+const audio=__AUDIO__;
+restore();load(clip,mode===2?0:mode);
+</script></html>

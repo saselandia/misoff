@@ -1,11 +1,12 @@
 # Estado actual y relevo (`docs/ESTADO.md`)
 
 > Nota de relevo para cualquier asistente que continúe el trabajo. Léela después de [AGENTS.md](../AGENTS.md).
-> Última actualización: 2026-12-16.
+> Última actualización: 2026-12-18.
 
 ## Resumen: ¿por dónde íbamos?
 
 **Terminado**
+- Prueba portátil de V5 y V5.1 con original opcional, autoguardado local y descarga de TXT.
 - Documentación y CI.
 - Selector de motor en la GUI. El motor de detección y la mezcla neuronal están en «Avanzado».
 - Pruebas de seguridad: ganancia ≤ 0 dB, cero asignaciones, todos los perfiles.
@@ -25,6 +26,14 @@
 2. Suavizar el habla húmeda o exagerada y las oclusivas, de cualquier consonante, sin tocar el habla normal.
 3. Mover datos y compilación al SSD.
 4. Limpiar `target/debug` (~3 GB).
+
+## Prueba portátil para participantes · 18 de diciembre
+
+Compartir el HTML generado `Misoff-Escucha.html` (24,6 MB). Abrirlo en el navegador funciona sin conexión. Incluye siete fragmentos de 15 s en V5, V5.1 y sin filtro. El recorrido empieza por V5 y guía por las dos versiones procesadas. Cada original se habilita tras terminar una versión filtrada de ese corte y sigue siendo opcional. Se puede parar con el botón o Esc, omitir, puntuar, marcar segundos y comentar. Las notas de las versiones filtradas miden alivio; la del original mide malestar.
+
+El TXT incluye las 21 entradas, con reproducción iniciada, nota, marcas y comentario, incluidas las entradas sin responder. El botón permite descargarlo en cualquier momento. La participante debe devolver manualmente el TXT a quien le remitió el HTML. El borrador se recupera al abrir el archivo desde la misma ruta y navegador. En equipos compartidos se puede borrar después de guardar el TXT.
+
+El generador local `python3 scripts/prepare_listening_test.py` requiere FFmpeg y el banco de la prueba técnica. Se puede indicar su ruta con `--source` y la del HTML con `--output`. Verifica PCM idéntico tras convertir a FLAC y pico sobremuestreado 8× (máximo de los 21 cortes: −2,70 dBFS). El HTML generado, el banco y las respuestas de participantes se guardan fuera de Git.
 
 ## 1. Qué hay en `main`
 

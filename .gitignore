@@ -19,3 +19,6 @@ training/data/
 training/checkpoints/
 .DS_Store
 Thumbs.db
+
+# Local listening test with embedded evaluation audio
+/Misoff-Escucha.html
